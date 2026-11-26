@@ -21,5 +21,27 @@ class ZirconSram1RW1R(
     require(depth >= 2 && isPow2(depth) && lanes > 0 && laneBits > 0)
     require(writePort == 0 || writePort == 1)
     val io = FlatIO(new DualPortMaskedRamIO(depth, lanes, laneBits))
-    addResource("/memory/ZirconSram1RW1R.sv")
+    if (!sys.env.get("ZIRCON_USE_EXTERNAL_ASIC_RAM").contains("true")) {
+        addResource("/memory/ZirconSram1RW1R.sv")
+    }
+}
+
+object ZirconSram1RW1R {
+    def module(
+        depth: Int,
+        lanes: Int,
+        laneBits: Int,
+        writePort: Int,
+        fullWriteOnly: Boolean,
+        writeCycleReadUnused: Boolean,
+    ): ZirconSram1RW1R = noModulePrefix {
+        Module(new ZirconSram1RW1R(
+            depth,
+            lanes,
+            laneBits,
+            writePort,
+            fullWriteOnly,
+            writeCycleReadUnused,
+        ))
+    }
 }

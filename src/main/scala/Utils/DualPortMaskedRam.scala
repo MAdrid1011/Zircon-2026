@@ -86,7 +86,18 @@ class DualPortMaskedRam(
         backend
     }
 
-    effectiveBackend match {
+    val useAsic = sys.env.get("ZIRCON_USE_EXTERNAL_ASIC_RAM").contains("true")
+    if (useAsic) {
+        val ram = ZirconSram1RW1R.module(
+            depth,
+            lanes,
+            laneBits,
+            readWritePort,
+            fullWriteOnly,
+            writeCycleReadUnused,
+        )
+        ram.io <> io
+    } else effectiveBackend match {
         case DualPortRamBackend.BSG =>
             require(lanes == 1 && laneBits <= 25 || lanes % 4 == 0 && laneBits == 8)
             val mask = effectiveWriteMask
@@ -142,8 +153,8 @@ class DualPortMaskedRam(
             io.douta := ram.io.douta
             io.doutb := ram.io.doutb
         case DualPortRamBackend.Registers =>
-            val ram = Module(new ZirconSram1RW1R(
-                depth, lanes, laneBits, readWritePort, fullWriteOnly, writeCycleReadUnused))
+            val ram = ZirconSram1RW1R.module(
+                depth, lanes, laneBits, readWritePort, fullWriteOnly, writeCycleReadUnused)
             ram.io <> io
     }
 }

@@ -71,18 +71,30 @@ class PredictorTableRam(
     effectiveBackend match {
         case DualPortRamBackend.BSG =>
             val useMacro = sys.env.get("ZIRCON_USE_EXTERNAL_BSG_RAM").contains("true")
+            val useAsic = sys.env.get("ZIRCON_USE_EXTERNAL_ASIC_RAM").contains("true")
 
             def buildCopy(readEnable: Bool, readAddress: UInt): UInt = {
-                val ram = if (useMacro) Module(new PredictorBsgFakeramMacro(depth, width)).io
-                    else Module(new PredictorBsgFakeram(depth, width)).io
-                ram.clock := clock
-                ram.csb0 := !io.updateWriteEnable
-                ram.csb1 := !readEnable
-                ram.web0 := !io.updateWriteEnable
-                ram.addr0 := io.updateWriteAddress
-                ram.addr1 := readAddress
-                ram.din0 := io.updateWriteData
-                ram.dout1
+                if (useAsic) {
+                    val ram = ZirconSram1W1R.module(depth, width).io
+                    ram.clock := clock
+                    ram.writeEnable := io.updateWriteEnable
+                    ram.writeAddress := io.updateWriteAddress
+                    ram.writeData := io.updateWriteData
+                    ram.readEnable := readEnable
+                    ram.readAddress := readAddress
+                    ram.readData
+                } else {
+                    val ram = if (useMacro) Module(new PredictorBsgFakeramMacro(depth, width)).io
+                        else Module(new PredictorBsgFakeram(depth, width)).io
+                    ram.clock := clock
+                    ram.csb0 := !io.updateWriteEnable
+                    ram.csb1 := !readEnable
+                    ram.web0 := !io.updateWriteEnable
+                    ram.addr0 := io.updateWriteAddress
+                    ram.addr1 := readAddress
+                    ram.din0 := io.updateWriteData
+                    ram.dout1
+                }
             }
 
             rawPredictData := buildCopy(io.predictEnable, io.predictAddress)
