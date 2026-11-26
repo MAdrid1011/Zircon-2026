@@ -17,5 +17,12 @@ class ZirconSram1W1R(depth: Int, width: Int)
         val readAddress = Input(UInt(log2Ceil(depth).W))
         val readData = Output(UInt(width.W))
     })
-    addResource("/memory/ZirconSram1W1R.sv")
+    if (!sys.env.get("ZIRCON_USE_EXTERNAL_ASIC_RAM").contains("true")) {
+        addResource("/memory/ZirconSram1W1R.sv")
+    }
+}
+
+object ZirconSram1W1R {
+    def module(depth: Int, width: Int): ZirconSram1W1R =
+        noModulePrefix { Module(new ZirconSram1W1R(depth, width)) }
 }

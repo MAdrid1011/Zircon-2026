@@ -227,16 +227,28 @@ class BlockBTB(
             val writeData = Cat(train.kinds(slot), train.targetWords(slot), train.backward(slot))
             if (ramBackend == DualPortRamBackend.BSG) {
                 val useMacro = sys.env.get("ZIRCON_USE_EXTERNAL_BSG_RAM").contains("true")
-                val ram = if (useMacro) Module(new PredictorBsgFakeramMacro(sets, 34)).io
-                    else Module(new PredictorBsgFakeram(sets, 34)).io
-                ram.clock := clock
-                ram.csb0 := !writeSlot
-                ram.csb1 := !io.prefetch.get.valid
-                ram.web0 := !writeSlot
-                ram.addr0 := train.index
-                ram.addr1 := io.prefetch.get.bits
-                ram.din0 := writeData
-                payloadSramRead.get(way)(slot) := ram.dout1
+                val useAsic = sys.env.get("ZIRCON_USE_EXTERNAL_ASIC_RAM").contains("true")
+                if (useAsic) {
+                    val ram = ZirconSram1W1R.module(sets, 34).io
+                    ram.clock := clock
+                    ram.writeEnable := writeSlot
+                    ram.writeAddress := train.index
+                    ram.writeData := writeData
+                    ram.readEnable := io.prefetch.get.valid
+                    ram.readAddress := io.prefetch.get.bits
+                    payloadSramRead.get(way)(slot) := ram.readData
+                } else {
+                    val ram = if (useMacro) Module(new PredictorBsgFakeramMacro(sets, 34)).io
+                        else Module(new PredictorBsgFakeram(sets, 34)).io
+                    ram.clock := clock
+                    ram.csb0 := !writeSlot
+                    ram.csb1 := !io.prefetch.get.valid
+                    ram.web0 := !writeSlot
+                    ram.addr0 := train.index
+                    ram.addr1 := io.prefetch.get.bits
+                    ram.din0 := writeData
+                    payloadSramRead.get(way)(slot) := ram.dout1
+                }
             } else {
                 val ram = Module(new XilinxTrueDualPortReadFirst1ClockRam(34, sets))
                 ram.io.clka := clock

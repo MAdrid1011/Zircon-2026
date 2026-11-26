@@ -25,17 +25,19 @@ class ZirconCore(
     val l2Params: L2CacheParams = L2CacheParams(),
     val profile: CoreProfile = CoreProfile.System,
     val scratchpadEnabled: Boolean = false,
+    val rtlPrefix: String = "",
 ) extends Module {
     require(!scratchpadEnabled || profile == CoreProfile.Performance,
         "The native scratchpad port requires the performance profile")
-    override val desiredName = "ZirconCore"
+    override val desiredName = s"${rtlPrefix}ZirconCore"
     val io = IO(new ZirconCoreIO(simulationDebug, profile, scratchpadEnabled))
 
-    private val frontendParams = profile.frontend(simulationDebug)
-    private val issueParams = IssueParams()
-    private val vectorEnabled = profile.vlen != 0
-    private val commitParams = CommitParams(vectorEnabled = vectorEnabled)
-    private val actualL2Params = if (profile == CoreProfile.Performance) profile.l2 else l2Params
+    withModulePrefix(rtlPrefix, includeSeparator = false) {
+    val frontendParams = profile.frontend(simulationDebug)
+    val issueParams = IssueParams()
+    val vectorEnabled = profile.vlen != 0
+    val commitParams = CommitParams(vectorEnabled = vectorEnabled)
+    val actualL2Params = if (profile == CoreProfile.Performance) profile.l2 else l2Params
     val frontend = Module(new Frontend(p = frontendParams, c = profile.icache,
         tlbEnabled = profile.privileged, issue = issueParams, ramBackend = ramBackend,
         vectorEnabled = vectorEnabled))
@@ -252,6 +254,7 @@ class ZirconCore(
         io.debug.get.throughput := backend.io.throughput.get
         io.debug.get.memoryIdle := commit.io.memoryIdle
         io.debug.get.l2Idle := l2.io.idle
+    }
     }
 }
 

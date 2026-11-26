@@ -7,8 +7,10 @@ object Elaborate {
         val options = args.filter(_.startsWith("--"))
         val remaining = args.filterNot(_.startsWith("--"))
         require(
-            options.forall(option => Set("--simulation", "--bsg", "--scratchpad")(option) || (option.startsWith("--profile=") || option.startsWith("--l2-sets="))),
-            "Usage: runMain Elaborate [--simulation] [--bsg] [--profile=system|performance] [--scratchpad] [--l2-sets=N] [output-directory]",
+            options.forall(option => Set("--simulation", "--bsg", "--scratchpad")(option) ||
+                option.startsWith("--profile=") || option.startsWith("--l2-sets=") ||
+                option.startsWith("--prefix=")),
+            "Usage: runMain Elaborate [--simulation] [--bsg] [--profile=system|performance] [--scratchpad] [--l2-sets=N] [--prefix=NAME] [output-directory]",
         )
         require(remaining.length <= 1, "Only one output directory may be specified")
         val simulation = options.contains("--simulation")
@@ -24,12 +26,22 @@ object Elaborate {
         val l2Sets = l2Options.headOption.map(_.stripPrefix("--l2-sets=").toInt)
             .getOrElse(if (bsg) 16 else L2CacheParams().sets)
         val l2Params = L2CacheParams(sets = l2Sets)
+        val prefixes = options.filter(_.startsWith("--prefix="))
+        require(prefixes.length <= 1)
+        val modulePrefix = prefixes.headOption.map(_.stripPrefix("--prefix=")).filter(_.nonEmpty)
         val loweringOptions =
             if (simulation) "disallowPackedArrays"
             else "disallowPackedArrays,disallowLocalVariables"
+        def core = new ZirconCore(
+            simulationDebug = simulation,
+            ramBackend = ramBackend,
+            l2Params = l2Params,
+            profile = profile,
+            scratchpadEnabled = options.contains("--scratchpad"),
+            rtlPrefix = modulePrefix.getOrElse(""),
+        )
         ChiselStage.emitSystemVerilogFile(
-            new ZirconCore(simulationDebug = simulation, ramBackend = ramBackend, l2Params = l2Params, profile = profile,
-                scratchpadEnabled = options.contains("--scratchpad")),
+            core,
             Array("--target-dir", remaining.headOption.getOrElse(s"generated/${profile.name}")),
             Array(
                 "--disable-all-randomization",
