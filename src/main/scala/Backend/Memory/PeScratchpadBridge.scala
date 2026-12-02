@@ -152,7 +152,14 @@ class PeScratchpadBridge(p: DCacheParams = DCacheParams(8,directPhysical=true)) 
     // SRAM immediately. A stalled SRAM request is captured in the same old
     // address/slot registers, retaining its payload after upstream recovery.
     val streamStart = io.load.request.fire && incomingStream
-    val streamDirect = streamStart && !readPending
+    // streamStart includes request.ready, which may consume the downstream
+    // memory ready while an older line issues.  Under !readPending that term
+    // is absorbed by the ready expression, so spell out the equivalent offer
+    // condition here and keep downstream ready out of request valid/payload.
+    // This preserves the zero-cycle direct issue without creating a
+    // structural ready -> valid -> ready loop across the storage arbiters.
+    val streamDirect = io.load.request.valid && incomingStream &&
+        (state===idle || finishing) && !selectStore && !readPending && readRoom
     val directFull = io.load.request.bits.halfMask===0.U || io.load.request.bits.halfMask===3.U
     val directUpper = io.load.request.bits.halfMask===2.U
     val directIssue = streamDirect && io.memory.request.ready
