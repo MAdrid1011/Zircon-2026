@@ -79,6 +79,7 @@ class Commit(
     val cp: CommitParams = CommitParams(),
     val simulationDebug: Boolean = false,
     val privileged: Boolean = true,
+    val enableSte: Boolean = false,
 ) extends Module {
     require(bp == load.backend)
     val io = IO(new CommitIO(fp, bp, issue, load, cp, simulationDebug))
@@ -467,6 +468,12 @@ class Commit(
     val retireFire = VecInit(retire.map(_ && !delayedRecovery && !takeInterrupt))
     rob.io.pop := retireFire.asUInt
     io.vector.foreach { vector =>
+        vector.streamHead.valid := rob.io.head(0).valid
+        vector.streamHead.bits := rob.io.head(0).bits.robIdx
+        for (lane <- 0 until cp.width) {
+            vector.streamRetire(lane).valid := retireFire(lane)
+            vector.streamRetire(lane).bits := rob.io.head(lane).bits.robIdx
+        }
         // ROB occupancy owns table lifetime. One vector per dispatch group
         // gives each side table one write port without widening scalar payload.
         val sideTableDepth = 1 << bp.robWidth
@@ -535,7 +542,9 @@ class Commit(
             vectorRetire(lane) && headResults(lane).configuration))
         val lastConfiguration = Reverse(PriorityEncoderOH(Reverse(configurationRetire.asUInt)))
         val csrRetire = csr.io.vector.get.retire
-        csrRetire.valid := vectorRetire.asUInt.orR
+        csrRetire.valid := vectorRetire.zip(rob.io.head).map { case (fire, head) =>
+            if (enableSte) fire && !VectorStreamInstruction.preservesVstart(head.bits.instruction) else fire
+        }.reduce(_ || _)
         csrRetire.bits.configuration := configurationRetire.asUInt.orR
         csrRetire.bits.vl := Mux1H(lastConfiguration, headResults.map(_.vl))
         csrRetire.bits.vtype := Mux1H(lastConfiguration, headResults.map(_.vtype))

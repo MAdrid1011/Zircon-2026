@@ -26,6 +26,7 @@ class ZirconCore(
     val profile: CoreProfile = CoreProfile.System,
     val scratchpadEnabled: Boolean = false,
     val rtlPrefix: String = "",
+    val enableSte: Boolean = false,
 ) extends Module {
     require(!scratchpadEnabled || profile == CoreProfile.Performance,
         "The native scratchpad port requires the performance profile")
@@ -36,22 +37,24 @@ class ZirconCore(
     val frontendParams = profile.frontend(simulationDebug)
     val issueParams = IssueParams()
     val vectorEnabled = profile.vlen != 0
+    val streamEnabled = vectorEnabled && enableSte
     val commitParams = CommitParams(vectorEnabled = vectorEnabled)
     val actualL2Params = if (profile == CoreProfile.Performance) profile.l2 else l2Params
     val frontend = Module(new Frontend(p = frontendParams, c = profile.icache,
         tlbEnabled = profile.privileged, issue = issueParams, ramBackend = ramBackend,
-        vectorEnabled = vectorEnabled))
+        vectorEnabled = vectorEnabled, enableSte = streamEnabled))
     val middleend = Module(new Middleend(frontendParams = frontendParams, issueParams = issueParams,
         privileged = profile.privileged, vectorEnabled = vectorEnabled, commitParams = commitParams,
-        vectorParams = profile.vector))
+        vectorParams = profile.vector, enableSte = streamEnabled))
     val backend = Module(new Backend(issueParams = issueParams, ramBackend = ramBackend,
         observe = simulationDebug, tlbEnabled = profile.privileged,
         atomicEnabled = profile.privileged, dcacheSets = profile.dcacheSets,
         directPhysical = !profile.privileged, vectorEnabled = vectorEnabled, vectorParams = profile.vector,
-        scratchpadEnabled = scratchpadEnabled))
+        scratchpadEnabled = scratchpadEnabled, enableSte = streamEnabled))
     val commit = Module(new Commit(fp = frontendParams, issue = issueParams,
-        simulationDebug = simulationDebug, privileged = profile.privileged, cp = commitParams))
-    val l2 = Module(new L2Cache(ramBackend = ramBackend, p = actualL2Params, observe = simulationDebug))
+        simulationDebug = simulationDebug, privileged = profile.privileged, cp = commitParams, enableSte = streamEnabled))
+    val l2 = Module(new L2Cache(ramBackend = ramBackend, p = actualL2Params, observe = simulationDebug,
+        streamEnabled = streamEnabled))
     val bridge = Module(new L2AXI4Bridge(actualL2Params, dataBits = profile.axiDataBits))
 
     /* Major pipeline blocks exchange one owned interface per module boundary. */
@@ -65,6 +68,8 @@ class ZirconCore(
     io.fault := commit.io.fault
     if (vectorEnabled) {
         backend.io.vector.get.enqueue := middleend.io.vector.get.enqueue
+        backend.io.vector.get.streamHead := commit.io.vector.get.streamHead
+        backend.io.vector.get.streamRetire := commit.io.vector.get.streamRetire
         backend.io.vector.get.allocate := middleend.io.vector.get.allocate
         middleend.io.vector.get.availableCompute := backend.io.vector.get.availableCompute
         middleend.io.vector.get.availableMemory := backend.io.vector.get.availableMemory
@@ -80,6 +85,7 @@ class ZirconCore(
     /* Instruction, data and page-table traffic share the unified L2 and AXI bridge. */
     frontend.io.mem.l2 <> l2.io.icache
     backend.io.l2 <> l2.io.dcache
+    l2.io.stream.foreach(_ <> backend.io.streamL2.get)
     l2.io.memory <> bridge.io.memory
     bridge.io.axi <> io.axi
 

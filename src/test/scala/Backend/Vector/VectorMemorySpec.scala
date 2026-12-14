@@ -75,6 +75,83 @@ class VectorMemoryHarness(compactSimulation: Boolean = false) extends Module {
 }
 
 abstract class VectorMemorySpecBase(compactSimulation: Boolean) extends AnyFreeSpec with ChiselSim {
+    "an unaligned load waits for earlier fast-path requests to finish before taking the response port" in {
+        simulate(new VectorMemory(compactSimulation = compactSimulation)) { dut =>
+            VectorTestUtils.clear(dut.io.in.bits)
+            VectorTestUtils.clear(dut.io.response.bits)
+            dut.io.in.valid.poke(false)
+            dut.io.read.foreach(_.data.foreach(_.poke(0)))
+            dut.io.scalarData.poke(0)
+            dut.io.readAvailable.poke(true)
+            dut.io.ordering.clear.poke(true)
+            dut.io.store.ready.poke(true)
+            dut.io.request.ready.poke(true)
+            dut.io.completion.ready.poke(true)
+            dut.io.response.valid.poke(false)
+            dut.io.cachePending.poke(false)
+            dut.io.flush.poke(false)
+            dut.reset.poke(true); dut.clock.step(2); dut.reset.poke(false)
+
+            val bases = Vector(0xb0001000L, 0xb0001074L, 0xb00010c0L)
+            val replies = scala.collection.mutable.Queue.empty[(Int, Int, BigInt)]
+            var cycle = 0
+            var accepted = Vector.empty[BigInt]
+            var completed = Vector.empty[Int]
+            var written = Set.empty[Int]
+            def tick(): Unit = {
+                val scalar = dut.io.scalarAddress.peek().litValue.toInt
+                dut.io.scalarData.poke(bases.lift(scalar - 1).getOrElse(0L))
+                val reply = replies.headOption.filter(_._1 <= cycle)
+                dut.io.cachePending.poke(replies.nonEmpty)
+                dut.io.response.valid.poke(reply.nonEmpty)
+                dut.io.response.bits.wide.poke(true)
+                reply.foreach { case (_, slot, address) =>
+                    replies.dequeue()
+                    dut.io.response.bits.slot.poke(slot)
+                    val line = (0 until 16).foldLeft(BigInt(0)) { (bits, word) =>
+                        bits | ((address + 4 * word) << (32 * word))
+                    }
+                    dut.io.response.bits.line.poke(line)
+                }
+                if (dut.io.request.valid.peek().litToBoolean) {
+                    val address = dut.io.request.bits.paddr.peek().litValue
+                    accepted :+= address
+                    val delay = if (accepted.size == 2) 26 else 14
+                    replies.enqueue((cycle + delay, dut.io.request.bits.slot.peek().litValue.toInt, address))
+                }
+                if (dut.io.writeback.valid.peek().litToBoolean) {
+                    val idx = dut.io.writeback.bits.address.peek().litValue.toInt - 32
+                    assert(bases.indices.contains(idx) && !written(idx))
+                    for (lane <- 0 until 8) dut.io.writeback.bits.data(lane).expect(bases(idx) + 4 * lane)
+                    written += idx
+                }
+                if (dut.io.completion.valid.peek().litToBoolean)
+                    completed :+= dut.io.completion.bits.robIdx.peek().litValue.toInt
+                dut.clock.step(); cycle += 1
+            }
+            for (i <- bases.indices) {
+                val in = dut.io.in.bits
+                in.scalar.inst.poke((1L << 25) | (6L << 12) | 7)
+                in.scalar.prs(0).poke(i + 1)
+                in.scalar.robIdx.poke(i)
+                in.vector.control.execution.poke(VectorExecution.Load)
+                in.vector.destination.count.poke(1)
+                in.vector.destination.physical(0).poke(32 + i)
+                in.vector.state.vtype.poke(2 << 3)
+                in.vector.state.vl.poke(8)
+                dut.io.in.valid.poke(true)
+                while (!dut.io.in.ready.peek().litToBoolean && cycle < 100) tick()
+                dut.io.in.ready.expect(true)
+                tick()
+            }
+            dut.io.in.valid.poke(false)
+            while (!dut.io.idle.peek().litToBoolean && cycle < 180) tick()
+            assert(accepted.take(2) == Vector(BigInt(bases(0)), BigInt(bases(2))),
+                s"The younger aligned load must be in flight before fallback, requests=$accepted")
+            assert(completed == Vector(0, 1, 2) && written == Set(0, 1, 2),
+                s"Every load completes and writes its own data, cycles=$cycle completed=$completed written=$written")
+        }
+    }
     "shared cache loads and Store collection handle EEW, LMUL, mask, crossings and cancellation" in {
         simulate(new VectorMemoryHarness(compactSimulation)) { dut =>
             VectorTestUtils.clear(dut.io.in.bits); VectorTestUtils.clear(dut.io.initialize)

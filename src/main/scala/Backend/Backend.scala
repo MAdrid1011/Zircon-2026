@@ -25,10 +25,12 @@ class BackendIO(
     observe: Boolean,
     vectorEnabled: Boolean = false,
     scratchpadEnabled: Boolean = false,
+    enableSte: Boolean = true,
 ) extends Bundle {
     val middleend = new BackendMiddleendIO(p, issue)
     val commit = new BackendCommitIO(p, load)
     val l2 = new DCacheL2IO
+    val streamL2 = if (vectorEnabled && enableSte) Some(new L2StreamIO(Cache.l1Line)) else None
     val scratchpad = if (scratchpadEnabled) Some(new PeScratchpadPort) else None
     val dtlb = if (tlbEnabled) Some(new TLBManagementIO) else None
     val dtlbMiss = if (tlbEnabled) Some(Output(Vec(2, Valid(new DTLBMissRequest)))) else None
@@ -65,6 +67,7 @@ class Backend(
     val vectorEnabled: Boolean = false,
     val vectorParams: VectorParams = VectorParams(),
     val scratchpadEnabled: Boolean = false,
+    val enableSte: Boolean = true,
 ) extends Module {
     require(!scratchpadEnabled || vectorEnabled)
     require(p == BackendParams(), "The current execution pipeline interfaces use the default BackendParams")
@@ -79,7 +82,7 @@ class Backend(
         scratchpadEnabled = scratchpadEnabled,
     )
     require(!vectorEnabled || (!atomicEnabled && directPhysical))
-    val io = IO(new BackendIO(p, issueParams, loadParams, dcacheParams, tlbEnabled, observe, vectorEnabled, scratchpadEnabled))
+    val io = IO(new BackendIO(p, issueParams, loadParams, dcacheParams, tlbEnabled, observe, vectorEnabled, scratchpadEnabled, enableSte))
 
     /* IssueQueueIndex is the shared ordering contract for dispatch, counters and execution pipes. */
     val queues = issueParams.queueParams.zipWithIndex.map { case (params, index) =>
@@ -166,7 +169,11 @@ class Backend(
                 "A vector scalar wakeup must not overwrite a retained tag")
         }
     }
-    val vectorCompute = if (vectorEnabled) Some(Module(new VectorCompute(p, shareSerialMultiply = true))) else None
+    val vectorCompute = if (vectorEnabled) Some(Module(new VectorCompute(p, shareSerialMultiply = true, enableSte = enableSte))) else None
+    val vectorStream = if (vectorEnabled && enableSte) Some(Module(new VectorStream(p, dcacheParams,
+        vectorParams.computeEntries))) else None
+    val vectorOutput = if (scratchpadEnabled && enableSte) Some(Module(new VectorOutputStream(p))) else None
+    val vectorLayout = if (scratchpadEnabled && enableSte) Some(Module(new VectorLayoutStream(dcacheParams))) else None
     val vectorMemory = if (vectorEnabled) Some(Module(new VectorMemory(p, dcacheParams, compactSimulation = observe))) else None
     val vectorSerial = if (vectorEnabled) Some(Module(new VectorSerial(p, externalMultiply = true, compactSimulation = observe))) else None
     io.throughput.foreach { events =>
@@ -182,13 +189,88 @@ class Backend(
     vectorCompute.foreach { compute =>
         val port = io.vector.get
         val iq = Module(new IssueQueue(p, IssueQueueParams(vectorParams.computeEntries, IssueQueueProfile.Vector,
-            enqueueWidth = 1, wakeupPorts = issueParams.wakeupPorts)))
+            enqueueWidth = 1, wakeupPorts = issueParams.wakeupPorts), enableSte = enableSte))
         val memory = vectorMemory.get
         val serial = vectorSerial.get
+        val streamCanDispatch = vectorStream.map { stream =>
+            stream.io.flush := io.commit.flush
+            stream.io.retire := port.streamRetire
+            stream.io.ppDispatch.valid := port.enqueue.valid
+            stream.io.ppDispatch.bits.rob := port.enqueue.bits.scalar.robIdx
+            stream.io.ppDispatch.bits.inst := port.enqueue.bits.scalar.inst
+            stream.io.ppProduce := compute.io.ppProduce
+            stream.io.scalarPp := compute.io.scalarPp
+            iq.io.vector.get.ppReady := stream.io.ppReady.asUInt
+            val outputInst = port.enqueue.bits.scalar.inst
+            val outputProducer = VectorStreamInstruction.directOutput(outputInst)
+            val formalOutputConfig = outputInst(31,25) === 0x18.U || outputInst(31,25) === 0x1b.U
+            val outputConfig = VectorStreamInstruction.config(outputInst) && formalOutputConfig
+            val cfg = compute.io.streamConfig
+            val outputConfigPending = vectorOutput.map { output =>
+                output.io.reserve.valid := port.enqueue.valid && outputProducer && !io.commit.flush
+                output.io.reserve.bits.rob := port.enqueue.bits.scalar.robIdx
+                output.io.reserve.bits.scalar := VectorStreamInstruction.scalarOutput(outputInst)
+                output.io.flush := io.commit.flush
+                output.io.retire := port.streamRetire
+                output.io.produce := compute.io.memoryOutput
+                output.io.config.valid := cfg.valid && cfg.bits.output
+                output.io.config.bits.field := cfg.bits.field
+                output.io.config.bits.value := cfg.bits.value
+                // A start resets the physical half selection. Keep younger FIFO2
+                // reservations behind configuring instructions up to their execution.
+                val pending = RegInit(false.B)
+                when(port.enqueue.valid && outputConfig) { pending := true.B }
+                when(io.commit.flush || output.io.config.fire || cfg.fire && cfg.bits.layout && cfg.bits.layoutOp === 0x18.U) {
+                    pending := false.B
+                }
+                pending
+            }.getOrElse(false.B)
+            vectorLayout.foreach { layout =>
+                layout.io.config.valid := cfg.valid && cfg.bits.layout
+                layout.io.config.bits.operation := cfg.bits.layoutOp
+                layout.io.config.bits.dimension := cfg.bits.dimension
+                layout.io.config.bits.value := cfg.bits.value
+            }
+            if (!scratchpadEnabled) {
+                when(cfg.valid) { assert(!cfg.bits.layout, "FIFO3 requires a PE with native SRAM") }
+            }
+            stream.io.config.valid := cfg.valid && !cfg.bits.output && !cfg.bits.layout
+            stream.io.config.bits := cfg.bits
+            cfg.ready := Mux(cfg.bits.layout, vectorLayout.map(_.io.config.ready).getOrElse(false.B),
+                Mux(cfg.bits.output, vectorOutput.map(_.io.config.ready).getOrElse(false.B), stream.io.config.ready))
+            stream.io.read := compute.io.streamRead
+            compute.io.streamData := stream.io.data
+            stream.io.dispatch.valid := port.enqueue.valid && port.enqueue.bits.vector.control.streamArithmetic
+            stream.io.dispatch.bits.rob := port.enqueue.bits.scalar.robIdx
+            stream.io.dispatch.bits.sources := VecInit(Seq(port.enqueue.bits.scalar.inst(15),
+                port.enqueue.bits.scalar.inst(20)))
+            stream.io.dispatch.bits.index := VecInit.fill(2)(0.U(32.W))
+            stream.io.dispatch.bits.wideFirst := port.enqueue.bits.vector.control.streamWideFirst
+            stream.io.dispatch.bits.scalarSecond := VectorStreamInstruction.scalarInputs(port.enqueue.bits.scalar.inst)
+            iq.io.vector.get.streamHead := port.streamHead
+            iq.io.vector.get.streamReady := stream.io.ready.asUInt
+            for (entry <- 0 until vectorParams.computeEntries) {
+                val inst = iq.io.vector.get.streamCandidateInst(entry)
+                stream.io.query(entry).rob := iq.io.vector.get.streamCandidateRob(entry)
+                stream.io.query(entry).sources := VecInit(Seq(inst(15), inst(20)))
+                stream.io.query(entry).index := iq.io.vector.get.streamCandidates(entry).streamIndex
+                stream.io.query(entry).wideFirst := VectorStreamInstruction.wideFirst(inst)
+                stream.io.query(entry).scalarSecond := VectorStreamInstruction.scalarInputs(inst)
+            }
+            (!outputProducer || vectorOutput.map(_.io.credit).getOrElse(false.B)) &&
+                (!outputConfigPending || !(outputConfig || outputProducer))
+        }.getOrElse {
+            iq.io.vector.get.ppReady := 0.U
+            iq.io.vector.get.streamReady := 0.U
+            iq.io.vector.get.streamHead := 0.U.asTypeOf(iq.io.vector.get.streamHead)
+            compute.io.streamConfig.ready := false.B
+            compute.io.streamData := 0.U.asTypeOf(compute.io.streamData)
+            true.B
+        }
         compute.io.serialMultiply.get <> serial.io.multiply.get
         compute.io.serialActive.get := !serial.io.idle
         val memoryIQ = Module(new IssueQueue(p, IssueQueueParams(vectorParams.memoryEntries, IssueQueueProfile.Vector,
-            enqueueWidth = 1, wakeupPorts = issueParams.wakeupPorts), orderedIssue = true))
+            enqueueWidth = 1, wakeupPorts = issueParams.wakeupPorts), orderedIssue = true, enableSte = enableSte))
         val ready = Module(new VectorReadyBoard(vectorParams.physicalRegisters))
         val file = Module(new VectorRegisterFile(vectorParams, observe = observe))
         io.vectorObservation.foreach(_ := file.io.observation.get)
@@ -205,6 +287,8 @@ class Backend(
         iq.io.vector.get.ready := ready.io.ready
         iq.io.vector.get.wakeup := ready.io.wakeup
         iq.io.vector.get.enqueue := port.enqueue.bits.vector
+        iq.io.vector.get.enqueue.streamIndex := vectorStream.map(_.io.dispatchIndex)
+            .getOrElse(0.U.asTypeOf(iq.io.vector.get.enqueue.streamIndex))
         iq.io.enq.valid := port.enqueue.valid &&
             port.enqueue.bits.vector.control.execution =/= VectorExecution.Load.U &&
             port.enqueue.bits.vector.control.execution =/= VectorExecution.Store.U
@@ -215,6 +299,9 @@ class Backend(
         memoryIQ.io.vector.get.ready := ready.io.ready
         memoryIQ.io.vector.get.wakeup := ready.io.wakeup
         memoryIQ.io.vector.get.enqueue := port.enqueue.bits.vector
+        memoryIQ.io.vector.get.streamReady := Fill(vectorParams.memoryEntries, 1.U(1.W))
+        memoryIQ.io.vector.get.ppReady := Fill(vectorParams.memoryEntries, 1.U(1.W))
+        memoryIQ.io.vector.get.streamHead := port.streamHead
         memoryIQ.io.enq.valid := port.enqueue.valid && memoryInstruction
         memoryIQ.io.enq.candidates(0) := port.enqueue.bits.scalar
         memoryIQ.io.enq.selection(0) := 1.U
@@ -308,7 +395,7 @@ class Backend(
                 counters(event) := count
             }
         }
-        port.availableCompute := iq.io.freePrefix(0)
+        port.availableCompute := iq.io.freePrefix(0) && streamCanDispatch
         port.availableMemory := memoryIQ.io.freePrefix(0)
         val scalarWakeAvailable = vectorScalarWake.get === 0.U || ls1.io.wk.wakeWB.prd === 0.U
         val scalarPortAvailable = !compute.io.completion.bits.scalar.valid ||
@@ -613,24 +700,115 @@ class Backend(
         vectorMemory.map(memory => Mux(vectorGrant, memory.io.request.bits, scalarLoadRequest))
             .getOrElse(scalarLoadRequest))
     vectorMemory.foreach { memory =>
-        val cachedResponse = dcache.io.load(1).rsp.valid && dcache.io.load(1).rsp.bits.wide
-        if (scratchpadEnabled) {
-            val native = scratchpad.get.io
+        val nativeReady = WireDefault(false.B)
+        val nativeReply = WireDefault(false.B)
+        val nativePending = WireDefault(false.B)
+        vectorStream.foreach { stream =>
+            val l2Stream = io.streamL2.get
+            val inputL2 = Wire(new L2StreamIO(Cache.l1Line))
+            inputL2.req.valid := stream.io.request.valid && !stream.io.requestNative
+            inputL2.req.bits := 0.U.asTypeOf(inputL2.req.bits)
+            inputL2.req.bits.paddr := stream.io.request.bits.paddr
+            inputL2.rsp.ready := true.B
+            vectorLayout match {
+                case None => l2Stream <> inputL2
+                case Some(layout) =>
+                    // L2 completes accepted requests in order. Remember both owners
+                    // when an input read and a layout store overlap in its pipeline.
+                    val arb = Module(new RRArbiter(new L2StreamRequest(Cache.l1Line), 2))
+                    arb.io.in(0) <> inputL2.req
+                    arb.io.in(1) <> layout.io.l2.req
+                    val owners = Module(new Queue(Bool(), VectorLayoutStream.maxOutstanding, pipe = true))
+                    l2Stream.req.valid := arb.io.out.valid && owners.io.enq.ready
+                    l2Stream.req.bits := arb.io.out.bits
+                    arb.io.out.ready := l2Stream.req.ready && owners.io.enq.ready
+                    owners.io.enq.valid := l2Stream.req.fire
+                    owners.io.enq.bits := arb.io.chosen === 1.U
+                    val layoutReply = owners.io.deq.bits
+                    inputL2.rsp.valid := l2Stream.rsp.valid && owners.io.deq.valid && !layoutReply
+                    layout.io.l2.rsp.valid := l2Stream.rsp.valid && owners.io.deq.valid && layoutReply
+                    inputL2.rsp.bits := l2Stream.rsp.bits
+                    layout.io.l2.rsp.bits := l2Stream.rsp.bits
+                    l2Stream.rsp.ready := owners.io.deq.valid && Mux(layoutReply, layout.io.l2.rsp.ready, inputL2.rsp.ready)
+                    owners.io.deq.ready := l2Stream.rsp.fire
+                    when(l2Stream.rsp.valid) { assert(owners.io.deq.valid) }
+            }
+            val l2Pending = RegInit(false.B)
+            when(inputL2.req.fire) { l2Pending := true.B }
+            when(inputL2.rsp.fire) {
+                assert(l2Pending)
+                l2Pending := false.B
+            }
+            val l2Reply = WireDefault(0.U.asTypeOf(new DLoadResponse(dcacheParams)))
+            l2Reply.wide := true.B
+            l2Reply.line := inputL2.rsp.bits.data
+            l2Reply.exception := Mux(inputL2.rsp.bits.error, 5.U, 0.U)
+            stream.io.request.ready := !stream.io.requestNative && inputL2.req.ready
+            stream.io.response.valid := inputL2.rsp.fire
+            stream.io.response.bits := l2Reply
+            stream.io.cachePending := l2Pending
+            if (scratchpadEnabled) {
+                val native = scratchpad.get.io
+                // Let already accepted vector reads drain before transferring the bridge to
+                // one stream fill. The owner survives a flush until both 32-byte replies return.
+                val layout = vectorLayout.get
+                val owner = RegInit(0.U(2.W)) // 0 = ordinary vector, 1 = input fill, 2 = layout
+                val nativeVectorHeld = RegInit(false.B)
+                val preferLayout = RegInit(false.B)
+                val yieldToVector = RegInit(false.B)
+                val vectorValid = memory.io.request.valid && nativeVector
+                val inputValid = stream.io.request.valid && stream.io.requestNative
+                val layoutValid = layout.io.nativeRequest.valid
+                val chooseLayout = layoutValid && (preferLayout || !inputValid)
+                val wantAux = (inputValid || layoutValid) && !(vectorValid && (yieldToVector || nativeVectorHeld))
+                val offerAux = wantAux && owner === 0.U && !native.loadPending
+                val offerVector = !wantAux && owner === 0.U
+                native.load.request.valid := offerAux || (offerVector && vectorValid)
+                native.load.request.bits := Mux(offerAux,
+                    Mux(chooseLayout, layout.io.nativeRequest.bits, stream.io.request.bits), memory.io.request.bits)
+                nativeVectorHeld := offerVector && vectorValid && !native.load.request.ready && !io.commit.flush
+                when(offerAux && native.load.request.fire) {
+                    owner := Mux(chooseLayout, 2.U, 1.U)
+                    preferLayout := !chooseLayout
+                    yieldToVector := true.B
+                }
+                when(offerVector && native.load.request.fire) { yieldToVector := false.B }
+                when(native.load.response.valid && owner =/= 0.U) { owner := 0.U }
+                val streamReply = owner === 1.U && native.load.response.valid
+                layout.io.nativeResponse.valid := owner === 2.U && native.load.response.valid
+                layout.io.nativeResponse.bits := native.load.response.bits
+                layout.io.nativeRequest.ready := offerAux && chooseLayout && native.load.request.ready
+                stream.io.request.ready := Mux(stream.io.requestNative,
+                    offerAux && !chooseLayout && native.load.request.ready, inputL2.req.ready)
+                assert(!(inputL2.rsp.fire && streamReply))
+                stream.io.response.valid := inputL2.rsp.fire || streamReply
+                stream.io.response.bits := Mux(streamReply, native.load.response.bits, l2Reply)
+                stream.io.cachePending := l2Pending || owner === 1.U
+                nativeReady := offerVector && native.load.request.ready
+                nativeReply := owner === 0.U && native.load.response.valid
+                nativePending := owner === 0.U && native.loadPending
+            } else {
+                assert(!(stream.io.request.valid && stream.io.requestNative),
+                    "Native STE input requires a scratchpad-enabled PE")
+            }
+        }
+        if (!enableSte) scratchpad.foreach { bridge =>
+            val native = bridge.io
             native.load.request.valid := memory.io.request.valid && nativeVector
             native.load.request.bits := memory.io.request.bits
-            memory.io.request.ready := Mux(nativeVector, native.load.request.ready,
-                vectorGrant && dcache.io.load(1).req.ready)
-            assert(!(cachedResponse && native.load.response.valid))
-            memory.io.response.valid := cachedResponse || native.load.response.valid
-            memory.io.response.bits := Mux(native.load.response.valid,
-                native.load.response.bits, dcache.io.load(1).rsp.bits)
-            memory.io.cachePending := dcache.io.load(1).widePending || native.loadPending
-        } else {
-            memory.io.request.ready := vectorGrant && dcache.io.load(1).req.ready
-            memory.io.response.valid := cachedResponse
-            memory.io.response.bits := dcache.io.load(1).rsp.bits
-            memory.io.cachePending := dcache.io.load(1).widePending
+            nativeReady := native.load.request.ready
+            nativeReply := native.load.response.valid
+            nativePending := native.loadPending
         }
+        val cache = dcache.io.load(1)
+        val cachedResponse = cache.rsp.valid && cache.rsp.bits.wide
+        memory.io.request.ready := Mux(nativeVector, nativeReady, vectorGrant && cache.req.ready)
+        memory.io.response.valid := cachedResponse || nativeReply
+        memory.io.response.bits := scratchpad.map { bridge =>
+            assert(!(cachedResponse && nativeReply))
+            Mux(nativeReply, bridge.io.load.response.bits, cache.rsp.bits)
+        }.getOrElse(cache.rsp.bits)
+        memory.io.cachePending := cache.widePending || nativePending
     }
     atomic.load.request.ready := atomic.busy && dcache.io.load(1).req.ready
     ls1.io.cache.req.ready := !atomic.busy && !vectorGrant && dcache.io.load(1).req.ready
@@ -685,25 +863,52 @@ class Backend(
     atomic.store.response <> sharedStore.io.atomicResponse
     sharedStore.io.committedRequest <> io.commit.store.request
     io.commit.store.response <> sharedStore.io.committedResponse
+    val normalStore = sharedStore.io.cacheRequest
+    val normalResponse = sharedStore.io.cacheResponse
     if (scratchpadEnabled) {
-        val native = scratchpad.get.io
-        val select = io.commit.nativeStoreSelected
-        assert(select === (sharedStore.io.cacheRequest.bits.wide &&
-            PeScratchpadBridge.matches(sharedStore.io.cacheRequest.bits.paddr)))
-        native.store.req.valid := sharedStore.io.cacheRequest.valid && select
-        native.store.req.bits := sharedStore.io.cacheRequest.bits
+        val native = scratchpad.get.io.store
+        val normalNative = io.commit.nativeStoreSelected
+        assert(normalNative === (normalStore.bits.wide &&
+            PeScratchpadBridge.matches(normalStore.bits.paddr)))
         dcache.io.store.req.valid := io.commit.cachedStoreValid
-        assert(io.commit.cachedStoreValid === (sharedStore.io.cacheRequest.valid && !select))
-        dcache.io.store.req.bits := sharedStore.io.cacheRequest.bits
-        sharedStore.io.cacheRequest.ready := Mux(select,native.store.req.ready,dcache.io.store.req.ready)
-        assert(!(native.store.rsp.valid && dcache.io.store.rsp.valid))
-        sharedStore.io.cacheResponse.valid := native.store.rsp.valid || dcache.io.store.rsp.valid
-        sharedStore.io.cacheResponse.bits := Mux(native.store.rsp.valid,native.store.rsp.bits,dcache.io.store.rsp.bits)
-        native.store.rsp.ready := sharedStore.io.cacheResponse.ready
-        dcache.io.store.rsp.ready := sharedStore.io.cacheResponse.ready
+        assert(io.commit.cachedStoreValid === (normalStore.valid && !normalNative))
+        dcache.io.store.req.bits := normalStore.bits
+
+        val normalNativeResponse = vectorOutput.map { module =>
+            val output = module.io
+            // FIFO2 and ordinary native stores share only the scratchpad write port.
+            // Keep a stalled FIFO2 transfer selected until the bridge accepts it.
+            val heldOutput = RegInit(false.B)
+            val selectOutput = heldOutput || (output.request.valid &&
+                !(normalStore.valid && normalNative) && !atomic.busy)
+            native.req.valid := Mux(selectOutput, output.request.valid, normalStore.valid && normalNative)
+            native.req.bits := Mux(selectOutput, output.request.bits, normalStore.bits)
+            output.request.ready := selectOutput && native.req.ready
+            normalStore.ready := Mux(normalNative, !selectOutput && native.req.ready, dcache.io.store.req.ready)
+            heldOutput := selectOutput && output.request.valid && !native.req.ready
+
+            // The bridge can accept the next write as it returns the previous one.
+            // Route that response using the owner of the previously accepted request.
+            val outputOwner = RegInit(false.B)
+            when(native.req.fire) { outputOwner := selectOutput }
+            output.response.valid := native.rsp.valid && outputOwner
+            output.response.bits := native.rsp.bits
+            native.rsp.ready := Mux(outputOwner, output.response.ready, normalResponse.ready)
+            native.rsp.valid && !outputOwner
+        }.getOrElse {
+            native.req.valid := normalStore.valid && normalNative
+            native.req.bits := normalStore.bits
+            normalStore.ready := Mux(normalNative, native.req.ready, dcache.io.store.req.ready)
+            native.rsp.ready := normalResponse.ready
+            native.rsp.valid
+        }
+        assert(!(normalNativeResponse && dcache.io.store.rsp.valid))
+        normalResponse.valid := normalNativeResponse || dcache.io.store.rsp.valid
+        normalResponse.bits := Mux(normalNativeResponse, native.rsp.bits, dcache.io.store.rsp.bits)
+        dcache.io.store.rsp.ready := normalResponse.ready
     } else {
-        dcache.io.store.req <> sharedStore.io.cacheRequest
-        sharedStore.io.cacheResponse <> dcache.io.store.rsp
+        dcache.io.store.req <> normalStore
+        normalResponse <> dcache.io.store.rsp
     }
     atomic.committedStore.valid := sharedStore.io.committedRequest.fire
     atomic.committedStore.bits := sharedStore.io.committedRequest.bits.paddr
@@ -721,6 +926,8 @@ class Backend(
     }
     io.l2 <> dcache.io.l2
     io.dcacheIdle := ls0.io.idle && ls1.io.idle && dcache.io.idle && !atomic.busy &&
+        vectorOutput.map(_.io.idle).getOrElse(true.B) &&
+        vectorLayout.map(_.io.idle).getOrElse(true.B) &&
         scratchpad.map(_.io.idle).getOrElse(true.B)
     dcache.io.maintenance.request := io.maintenance.request
     dcache.io.maintenance.invalidate := io.maintenance.invalidate

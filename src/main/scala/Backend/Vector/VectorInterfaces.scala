@@ -10,6 +10,7 @@ class VectorInstructionMetadata extends Bundle {
     val mask = UInt(6.W)
     val destination = new VectorDestination
     val state = new VectorCSRState
+    val streamIndex = Vec(2, UInt(32.W))
 }
 
 class VectorInstruction(p: BackendParams = BackendParams()) extends Bundle {
@@ -53,6 +54,8 @@ class VectorTaskWriteback extends Bundle {
 }
 
 class VectorCommitIO(p: BackendParams = BackendParams()) extends Bundle {
+    val streamHead = Output(Valid(UInt(p.robWidth.W)))
+    val streamRetire = Output(Vec(3, Valid(UInt(p.robWidth.W))))
     val enqueue = Flipped(Valid(new VectorInstruction(p)))
     val completion = Flipped(Decoupled(new VectorCompletion(p)))
     val retire = Output(Vec(3, Valid(new VectorDestination)))
@@ -62,6 +65,8 @@ class VectorCommitIO(p: BackendParams = BackendParams()) extends Bundle {
 }
 
 class VectorBackendIO(p: BackendParams = BackendParams()) extends Bundle {
+    val streamHead = Input(Valid(UInt(p.robWidth.W)))
+    val streamRetire = Input(Vec(3, Valid(UInt(p.robWidth.W))))
     val enqueue = Flipped(Valid(new VectorInstruction(p)))
     val allocate = Flipped(Valid(new VectorDestination))
     val availableCompute = Output(Bool())
@@ -131,4 +136,14 @@ class VectorStoreTrace extends Bundle {
     val lastField = UInt(3.W)
     val elementAddresses = Vec(8, UInt(1024.W))
     val retire = Vec(3, new VectorStoreRetireTrace)
+}
+
+class VectorResultPacket(p: BackendParams) extends Bundle {
+    val rob = UInt(p.robWidth.W)
+    val data = Vec(8, UInt(32.W))
+}
+
+class VectorResultDispatch(p: BackendParams) extends Bundle {
+    val rob = UInt(p.robWidth.W)
+    val inst = UInt(32.W)
 }

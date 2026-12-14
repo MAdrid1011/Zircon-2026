@@ -55,7 +55,28 @@ class L2MemoryIO(p: L2CacheParams) extends Bundle {
     val rsp = Flipped(Decoupled(new L2MemoryResponse(p)))
 }
 
-class L2CacheIO(c: ICacheParams, p: L2CacheParams, observe: Boolean = false) extends Bundle {
+/** Aligned physical cache-line access from a PE stream engine. */
+class L2StreamRequest(lineBytes: Int) extends Bundle {
+    val paddr = UInt(34.W)
+    val write = Bool()
+    val data = UInt((8 * lineBytes).W)
+    val byteMask = UInt(lineBytes.W)
+}
+
+class L2StreamResponse(lineBytes: Int) extends Bundle {
+    val data = UInt((8 * lineBytes).W)
+    val error = Bool()
+    val hit = Bool()
+}
+
+class L2StreamIO(lineBytes: Int) extends Bundle {
+    val req = Decoupled(new L2StreamRequest(lineBytes))
+    val rsp = Flipped(Decoupled(new L2StreamResponse(lineBytes)))
+}
+
+class L2CacheIO(c: ICacheParams, p: L2CacheParams, observe: Boolean = false,
+    streamEnabled: Boolean = false) extends Bundle {
+    val stream = if (streamEnabled) Some(Flipped(new L2StreamIO(p.lineBytes))) else None
     val icache = Flipped(new ICacheL2IO(c))
     val dcache = Flipped(new DCacheL2IO)
     val iptw = Flipped(new L2PTWIO)

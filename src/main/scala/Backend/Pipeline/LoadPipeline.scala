@@ -245,7 +245,9 @@ class LoadPipeline(
     val predictionMatchesD2 = io.cache.wbSelect.valid && expectedValid(1) &&
         io.cache.wbSelect.bits.slot === expectedSlot(1) && !io.cache.wbSelect.bits.retry &&
         io.cache.wbSelect.bits.exception === 0.U
-    val failedMaskWB = RegNext(Mux(predictionMatchesD2, 0.U, expectedMask(1)), 0.U)
+    // Match expectedMask's flush priority: a canceled prediction must not
+    // publish a failed token after its corresponding resolved mask is cleared.
+    val failedMaskWB = RegNext(Mux(io.cmt.flush || predictionMatchesD2, 0.U, expectedMask(1)), 0.U)
     io.wk.result.valid := expectedValid(2)
     io.wk.result.bits.mask := expectedMask(2)
     io.wk.result.bits.failedMask := failedMaskWB

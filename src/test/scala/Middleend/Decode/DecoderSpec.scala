@@ -4,7 +4,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.freespec.AnyFreeSpec
 import ZirconConfig._
 
-class DecoderTestTop(support: DecodeSupport) extends Module {
+class DecoderTestTop(support: DecodeSupport, enableSte: Boolean = false) extends Module {
     val p = FrontendParams()
     val io = IO(new Bundle {
         val inst = Input(UInt(32.W))
@@ -13,8 +13,8 @@ class DecoderTestTop(support: DecodeSupport) extends Module {
         val out = Output(new FrontendInstruction(p))
     })
     val fields = Module(new PredecodeFields)
-    val registers = Module(new RegisterInfoDecoder)
-    val decoder = Module(new Decoder(p, support))
+    val registers = Module(new RegisterInfoDecoder(support.units.contains(DecodeUnit.Vector), enableSte))
+    val decoder = Module(new Decoder(p, support, enableSte))
     fields.io.inst := io.inst
     registers.io.inst := io.inst
     registers.io.fields := fields.io.fields
@@ -209,6 +209,32 @@ class DecoderSpec extends AnyFreeSpec with ChiselSim {
                         if (scalarSource) d.io.out.rinfo.src(0).index.expect(3)
                         d.io.out.rinfo.dest.valid.expect(false)
                     } else {
+                        d.io.out.exception.cause.expect(DecodeException.IllegalInstruction)
+                        d.io.out.exception.tval.expect(word)
+                    }
+                }
+            }
+        }
+    }
+
+    for (enableSte <- Seq(false, true)) {
+        s"performance decode admits STE only when enabled (enableSte=$enableSte)" in {
+            simulate(new DecoderTestTop(DecodeSupport.performance, enableSte)) { d =>
+                d.io.fault.poke(false)
+                d.io.exception.valid.poke(false)
+                d.io.exception.cause.poke(0)
+                d.io.exception.tval.poke(0)
+                // DOT writes x8. cfg_i_limit reads x3 and x4.
+                val dot = (0x68L << 25) | (1 << 20) | (4 << 12) | (8 << 7) | 0x0b
+                val config = (0x01L << 25) | (4 << 20) | (3 << 15) | 0x0b
+                for (word <- Seq(dot, config)) {
+                    d.io.inst.poke(word)
+                    d.io.out.exception.valid.expect(!enableSte)
+                    d.io.out.fu.expect(if (enableSte) DecodeUnit.Vector else DecodeUnit.None)
+                    d.io.out.rinfo.dest.valid.expect(enableSte && word == dot)
+                    d.io.out.rinfo.src(0).valid.expect(enableSte && word == config)
+                    d.io.out.rinfo.src(1).valid.expect(enableSte && word == config)
+                    if (!enableSte) {
                         d.io.out.exception.cause.expect(DecodeException.IllegalInstruction)
                         d.io.out.exception.tval.expect(word)
                     }

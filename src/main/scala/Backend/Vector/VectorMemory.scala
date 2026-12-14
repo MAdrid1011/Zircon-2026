@@ -679,8 +679,14 @@ class VectorMemory(val p: BackendParams = BackendParams(), val cache: DCachePara
     val incomingFast = incoming.control.execution === VectorExecution.Load.U &&
         (incomingWhole || incomingFullWords || shortWordLoad(io.in.bits)) &&
         !incoming.groups.mask && incoming.state.vstart === 0.U
+    // The element collector takes over the response port during fallback.
+    // Drain accepted fast reads and their final PRF writes first. An unissued
+    // younger request blocked by an older store stays parked across fallback.
+    val fastResponsesDrained = !ticketValid.orR && !fastWriteValid
+    val fastRequestOffered = fastHeld && io.ordering.clear
     val fallbackRequest = !wordValid && fastOwned && fastBaseReady(fastHead) &&
-        !fastAligned(fastHead) && !fastFallbackStarted && !fastDrain && state === idle
+        !fastAligned(fastHead) && !fastFallbackStarted && !fastDrain && state === idle &&
+        fastResponsesDrained && !fastRequestOffered
     // The Store collector owns vector RF reads, while the fast Load engine
     // owns response slots and its independent address metadata. They can run
     // together after the scalar base has been captured, without a second

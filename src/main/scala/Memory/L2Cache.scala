@@ -11,6 +11,7 @@ class L2InstructionStageRequest(c: ICacheParams) extends Bundle {
 }
 
 class L2DataStageRequest(p: L2CacheParams) extends Bundle {
+    val stream = Bool()
     val ptw = Bool()
     val paddr = UInt(34.W)
     val write = Bool()
@@ -33,16 +34,17 @@ class L2DataStageRequest(p: L2CacheParams) extends Bundle {
   * SRAM port. Each L1 cache has same-cycle priority over its PTW. S1 registers
   * the request and launches the SRAM read, S2 compares tags and captures the
   * selected line, and S3 responds or enters the shared refill/victim/writeback
-  * engine. The engine serializes lower-memory traffic and array writes without
-  * serializing independent I/D hit lookups.
+  * engine. On a stream store hit S2 writes the selected bytes directly, while
+  * S1 can launch the next store's tag lookup on the separate tag array.
   */
 class L2Cache(
     val ramBackend: DualPortRamBackend = DualPortRamBackend.Vivado,
     val c: ICacheParams = ICacheParams(),
     val p: L2CacheParams = L2CacheParams(),
     val observe: Boolean = false,
+    val streamEnabled: Boolean = false,
 ) extends Module {
-    val io = IO(new L2CacheIO(c, p, observe))
+    val io = IO(new L2CacheIO(c, p, observe, streamEnabled))
     require(c.lineBytes == p.lineBytes)
     if (ramBackend == DualPortRamBackend.BSG) {
         require(p.tagBits <= 25)
@@ -235,7 +237,13 @@ class L2Cache(
         selectPteBits(iS3Result, iS3.paddr)
     ).asTypeOf(new Sv32Pte)
     io.iptw.rsp.bits.error := iS3Error
-    io.dcache.rsp.valid := dS3Valid && dS3Done && !dS3.ptw
+    io.stream.foreach { stream =>
+        stream.rsp.valid := dS3Valid && dS3Done && dS3.stream
+        stream.rsp.bits.data := dS3Result
+        stream.rsp.bits.error := dS3Error
+        stream.rsp.bits.hit := dS3Hit
+    }
+    io.dcache.rsp.valid := dS3Valid && dS3Done && !dS3.ptw && !dS3.stream
     io.dcache.rsp.bits.data := dS3Result
     io.dcache.rsp.bits.dirty := Mux(dS3Started, dS3ResultDirty, dS3SelectedDirty)
     io.dcache.rsp.bits.error := dS3Error
@@ -248,15 +256,34 @@ class L2Cache(
     io.dptw.rsp.bits.error := dS3Error
 
     val iS3ResponseFire = io.icache.response.fire || io.iptw.rsp.fire
-    val dS3ResponseFire = io.dcache.rsp.fire || io.dptw.rsp.fire
+    val dS3ResponseFire = io.dcache.rsp.fire || io.dptw.rsp.fire || io.stream.map(_.rsp.fire).getOrElse(false.B)
     val iS3Available = !iS3Valid || iS3ResponseFire
     val dS3Available = !dS3Valid || dS3ResponseFire
+    val streamStoreS2 = dS2Valid && dS2.stream && dS2.write
+    // The victim engine may already have selected a line for eviction. Let it
+    // finish before changing that line's contents or dirty bit. A slow I hit
+    // in S3 similarly owns its snapshot until its engine operation completes.
+    val storeEngineFree = engineState === engineIdle && !(iS3Valid && !iS3Done)
+    val iS2SameSet = iS2Valid && index(iS2.paddr) === index(dS2.paddr)
+    val iS1SameSet = iS1Valid && index(iS1.paddr) === index(dS2.paddr)
+    // Give an I lookup already in S2 the older view, then alternate with a
+    // conflicting I lookup waiting in S1. Do not rely on macro read-during-write.
+    val iLookupOwed = RegInit(false.B)
+    val storeTurn = storeEngineFree && !(iLookupOwed && iS1SameSet)
+    val holdIS1 = streamStoreS2 && dS3Available && !dPipelineBlocked && storeTurn && iS1SameSet
+    val streamStoreHit = Wire(Bool())
     val iS2Advance = iS2Valid && iS3Available && !iPipelineBlocked
-    val dS2Advance = dS2Valid && dS3Available && !dPipelineBlocked
+    val dS2Advance = dS2Valid && dS3Available && !dPipelineBlocked &&
+        (!streamStoreS2 || (storeTurn && !iS2SameSet))
     val iS2Available = !iS2Valid || iS2Advance
     val dS2Available = !dS2Valid || dS2Advance
-    val iS1Advance = iS1Valid && iS2Available && !iPipelineBlocked
-    val dS1Advance = dS1Valid && dS2Available && !dPipelineBlocked
+    val iS1Advance = iS1Valid && iS2Available && !iPipelineBlocked && !holdIS1
+    // A following store only needs tags. A following load needs the data read
+    // address on port B, so keep it in S1 until the masked write has finished.
+    val dS1Advance = dS1Valid && dS2Available && !dPipelineBlocked &&
+        (!streamStoreHit || (dS1.stream && dS1.write))
+    when(holdIS1 && dS2Advance) { iLookupOwed := true.B }
+        .elsewhen(iS1Advance) { iLookupOwed := false.B }
     val iS1Available = !iS1Valid || iS1Advance
     val dS1Available = !dS1Valid || dS1Advance
 
@@ -267,9 +294,18 @@ class L2Cache(
     io.icache.request.ready := iS1Available && !iPtwPriority && !io.maintenance.request &&
         (!io.icache.request.bits.victimValid || !iVictimPending)
     io.iptw.req.ready := iS1Available && (iPtwPriority || !io.icache.request.valid) && !io.maintenance.request
-    io.dcache.req.ready := dS1Available && !dPtwPriority && !io.maintenance.request &&
+    // Among non-PTW requests, alternate a continuously demanding stream and DCache.
+    val streamWants = io.stream.map(_.req.valid).getOrElse(false.B)
+    val preferStream = RegInit(false.B)
+    val dCacheWants = io.dcache.req.valid && (!io.dcache.req.bits.victimValid || !dVictimPending)
+    val grantStream = streamWants && !dPtwPriority && (preferStream || !dCacheWants)
+    io.stream.foreach(_.req.ready := dS1Available && grantStream && !io.maintenance.request)
+    val takeStream = io.stream.map(_.req.fire).getOrElse(false.B)
+    when(takeStream) { preferStream := false.B }
+        .elsewhen(io.dcache.req.fire) { preferStream := true.B }
+    io.dcache.req.ready := dS1Available && !grantStream && !dPtwPriority && !io.maintenance.request &&
         (!io.dcache.req.bits.victimValid || !dVictimPending)
-    io.dptw.req.ready := dS1Available && (dPtwPriority || !io.dcache.req.valid) && !io.maintenance.request
+    io.dptw.req.ready := dS1Available && !grantStream && (dPtwPriority || !io.dcache.req.valid) && !io.maintenance.request
 
     when(!io.iptw.req.valid || io.iptw.req.fire) {
         iPtwDeferred := false.B
@@ -278,7 +314,7 @@ class L2Cache(
     }
     when(!io.dptw.req.valid || io.dptw.req.fire) {
         dPtwDeferred := false.B
-    }.elsewhen(io.dcache.req.fire) {
+    }.elsewhen(io.dcache.req.fire || takeStream) {
         dPtwDeferred := true.B
     }
 
@@ -294,7 +330,7 @@ class L2Cache(
         iInput.ptw := true.B
         iInput.paddr := io.iptw.req.bits.paddr
     }
-    val dInputFire = io.dcache.req.fire || io.dptw.req.fire
+    val dInputFire = io.dcache.req.fire || io.dptw.req.fire || takeStream
     val dInput = WireDefault(0.U.asTypeOf(new L2DataStageRequest(p)))
     when(io.dcache.req.fire) {
         dInput.ptw := false.B
@@ -315,6 +351,17 @@ class L2Cache(
         dInput.ptw := true.B
         dInput.paddr := io.dptw.req.bits.paddr
         dInput.size := 2.U
+    }
+    io.stream.foreach { port =>
+        when(port.req.fire) {
+            assert(!port.req.bits.paddr(p.offsetBits-1,0).orR)
+            dInput.stream := true.B
+            dInput.paddr := port.req.bits.paddr
+            dInput.write := port.req.bits.write
+            dInput.size := 2.U
+            dInput.data := port.req.bits.data
+            dInput.burstMask := port.req.bits.byteMask
+        }
     }
     when(io.icache.request.fire && io.icache.request.bits.victimValid) {
         assert(!iVictimPending)
@@ -365,7 +412,8 @@ class L2Cache(
     val dataTab = VecInit.fill(p.ways)(
         Module(new StripedDualPortMaskedRam(
             p.sets, p.lineBytes, 8, p.lineBytes / 8, ramBackend, readWritePort = 1,
-            fullWriteOnly = true, writeCycleReadUnused = true)).io
+            fullWriteOnly = !streamEnabled, writeCycleReadUnused = !streamEnabled,
+            pipelinedWriteAddress = streamEnabled)).io
     )
     // Maintenance reads the same bit arrays through its own narrow address
     // selection, without a maintenance mux before demand hit/consume logic.
@@ -405,7 +453,8 @@ class L2Cache(
     val dFastVictimSpace = !dS2.victimDirty && cleanVictimAvailable && !captureInstructionVictim
     // Cached writes are full-line ownership requests from the L1 miss unit.
     // The L1 already holds all replacement bytes, so old target data is discarded.
-    val dOverwrite = dS2.write && !dS2.uncache && !dS2.ptw && !dS2.victimOnly
+    val dOverwrite = !dS2.stream && dS2.write && !dS2.uncache && !dS2.ptw && !dS2.victimOnly
+    streamStoreHit := dS2Advance && streamStoreS2 && dHit.orR
     val dFast = !dS2.victimOnly && !dS2.uncache && (dHit.orR || dOverwrite) &&
         (dS2.ptw || !dS2.victimValid || dFastVictimSpace)
     captureDataVictim := dS2Advance && dFast && !dS2.ptw && dS2.victimValid
@@ -431,7 +480,8 @@ class L2Cache(
         dS3 := dS2
         dS3Hit := dHit.orR
         dS3Way := dHit
-        dS3Result := Mux1H(dHit, dLines)
+        // Write responses are acknowledgements. Only loads return line data.
+        dS3Result := Mux(streamStoreHit, 0.U, Mux1H(dHit, dLines))
         dS3DirtyWays := dDirtyWays
         dS3Started := false.B
         dS3Done := dFast
@@ -456,7 +506,7 @@ class L2Cache(
         cleanVictimAddress,
         Mux(selectI, iS3.paddr, dS3.paddr)
     )
-    val selectedWrite = !selectCleanVictim && !selectI && dS3.write
+    val selectedWrite = selectD && !dS3.stream && dS3.write
     val selectedUncache = !selectCleanVictim && Mux(selectI, iS3.uncache, dS3.uncache)
     val selectedWriteCombine = !selectCleanVictim && !selectI && dS3.writeCombine
     val selectedBurstBeats = Mux(selectCleanVictim || selectI, 0.U(4.W), dS3.burstBeats)
@@ -478,7 +528,7 @@ class L2Cache(
         Mux(
             selectI,
             Cat(iS3.victimLine, 0.U(p.offsetBits.W)),
-            Cat(dS3.victimLine, 0.U(p.offsetBits.W)),
+            Mux(dS3.stream, dS3.paddr, Cat(dS3.victimLine, 0.U(p.offsetBits.W))),
         )
     )
     val selectedVictimData = Mux1H(
@@ -487,7 +537,7 @@ class L2Cache(
     )
     val selectedVictimDirty = !selectCleanVictim && !selectI && dS3.victimDirty
     val selectedVictimOnly = selectCleanVictim || (!selectI && dS3.victimOnly)
-    val selectedOverwrite = selectD && dS3.write && !dS3.uncache && !dS3.ptw && !dS3.victimOnly
+    val selectedOverwrite = selectD && !dS3.stream && dS3.write && !dS3.uncache && !dS3.ptw && !dS3.victimOnly
     val selectedHit = !selectCleanVictim && Mux(selectI, iS3Hit, dS3Hit)
     val selectedWay = Mux(selectCleanVictim, 0.U, Mux(selectI, iS3Way, dS3Way))
     val selectedHitDirty = Mux(
@@ -496,6 +546,10 @@ class L2Cache(
         Mux(selectI, iS3Hit && Mux1H(iS3Way, iS3DirtyWays.asBools), dS3SelectedDirty)
     )
 
+    // A cold masked store fetches the old line to preserve unselected bytes.
+    // S3 holds its mask and payload until the refill is installed.
+    val streamMask = VecInit(dS3.burstMask.asBools.map(bit => Fill(8, bit))).asUInt
+    def streamMerged(old: UInt): UInt = (old & ~streamMask) | (dS3.data & streamMask)
     when(engineState === engineIdle && (selectI || selectD || selectCleanVictim)) {
         assert(PopCount(Seq(selectCleanVictim, selectI, selectD)) === 1.U)
         engineSourceI := selectI || selectCleanVictim && cleanVictimSourceI
@@ -774,7 +828,13 @@ class L2Cache(
                 }
                 engineResponseError := io.memory.rsp.bits.error
                 engineResponseDirty := false.B
-                when(!io.memory.rsp.bits.error && !engineUncache && !enginePtw && engineVictimValid && !captureRefillVictim) {
+                when(!io.memory.rsp.bits.error && !engineBackground && !engineSourceI && dS3.stream) {
+                    // The request line was captured in all victim address copies at selection.
+                    engineVictimDirty := dS3.write
+                    engineVictimData := Mux(dS3.write, streamMerged(io.memory.rsp.bits.data), io.memory.rsp.bits.data)
+                    engineVictimPortD := true.B
+                    engineState := engineVictimRead
+                }.elsewhen(!io.memory.rsp.bits.error && !engineUncache && !enginePtw && engineVictimValid && !captureRefillVictim) {
                     engineState := engineVictimRead
                     engineVictimPortI := engineSourceI
                     engineVictimPortD := !engineSourceI
@@ -840,7 +900,7 @@ class L2Cache(
         val consumeEngineTarget = engineInstall && engineConsumeTarget && engineTargetWay(way)
         val iFastConsumeWay = iS2Advance && !iS2.uncache && !iS2.ptw &&
             (!iS2.victimValid || cleanVictimAvailable) && iHit(way) && !iDirtyWays(way)
-        val dFastConsumeWay = dS2Advance && dFast && !dS2.ptw && dHit(way)
+        val dFastConsumeWay = dS2Advance && dFast && !dS2.ptw && !dS2.stream && dHit(way)
         val wayIdleAddress = Fill(p.indexBits, (way & 1).U(1.W))
         val iTagAddress = Mux(engineVictimPortI, engineVictimTagSet(way), iReadIndex)
         val iDataAddress = Mux(engineVictimPortI, engineVictimDataReadSetA(way), iReadIndex)
@@ -891,6 +951,14 @@ class L2Cache(
         dataTab(way).web := 0.U
         dataTab(way).writeAllB := installDataWay(way)
         dataTab(way).dinb := engineVictimData
+        if (streamEnabled) {
+            // Prepare the stripe registers for next cycle's S2 store, including
+            // a held S2 entry. Victim installation owns the next write if scheduled.
+            dataTab(way).writeAddress := Mux(enteringInstall, engineVictimDataWriteSet(way),
+                Mux(dS1Advance, index(dS1.paddr), index(dS2.paddr)))
+            dataTab(way).writeAllB := false.B
+            dataTab(way).web := Fill(p.lineBytes, installDataWay(way))
+        }
 
         validTab(way).raddr(0) := iMetaSet
         validTab(way).raddr(1) := dMetaSet
@@ -918,6 +986,18 @@ class L2Cache(
                 instructionBits(way) & ~installSetOH,
             )
         }
+        if (streamEnabled) {
+            when(streamStoreHit && dHit(way)) {
+                dataTab(way).enb := true.B
+                dataTab(way).addrb := index(dS2.paddr)
+                dataTab(way).web := dS2.burstMask
+                dataTab(way).dinb := dS2.data
+                dirtyTab(way).wen(0) := true.B
+                dirtyTab(way).waddr(0) := index(dS2.paddr)
+                dirtyTab(way).wdata(0) := true.B
+                instructionBits(way) := instructionBits(way) & ~UIntToOH(index(dS2.paddr), p.sets)
+            }
+        }
         when(cleanPort) {
             tagTab(way).addrb := cleanSet
             tagTab(way).enb := true.B
@@ -939,6 +1019,11 @@ class L2Cache(
     plruTab.wen(0) := engineInstall
     plruTab.waddr(0) := engineVictimMetaSet
     plruTab.wdata(0) := plruUpdate(victimLookupPlru, engineVictimWay)
+    when(streamStoreHit) {
+        plruTab.wen(0) := true.B
+        plruTab.waddr(0) := index(dS2.paddr)
+        plruTab.wdata(0) := plruUpdate(plruTab.rdata(1), dHit)
+    }
 
     io.idle := !iS1Valid && !iS2Valid && !iS3Valid &&
         !dS1Valid && !dS2Valid && !dS3Valid && !cleanVictimValid && engineState === engineIdle && (cleanState === cleanIdle || cleanState === cleanDone)
