@@ -5,7 +5,7 @@ import org.scalatest.freespec.AnyFreeSpec
 import ZirconConfig._
 import scala.util.Random
 
-class VectorComputeHarness extends Module {
+class VectorComputeHarness(checkStream: Boolean = false) extends Module {
     val io = IO(new Bundle {
         val in = Flipped(Decoupled(new VectorInstruction))
         val initialize = new VectorRegisterWrite(VectorParams())
@@ -19,8 +19,11 @@ class VectorComputeHarness extends Module {
         val completion = Decoupled(new VectorCompletion)
         val configuration = Output(Valid(new VectorCSRState))
         val flush = Input(Bool())
+        val streamData = if (checkStream) Some(Input(Vec(2, Vec(8, UInt(32.W))))) else None
     })
     val compute = Module(new VectorCompute(shareSerialMultiply = true))
+    compute.io.streamData := io.streamData.getOrElse(0.U.asTypeOf(compute.io.streamData))
+    compute.io.streamConfig.ready := true.B
     compute.io.serialActive.get := false.B
     compute.io.serialMultiply.get.in.valid := false.B
     compute.io.serialMultiply.get.in.bits := 0.U.asTypeOf(compute.io.serialMultiply.get.in.bits)
@@ -28,6 +31,18 @@ class VectorComputeHarness extends Module {
     compute.io.serialMultiply.get.flush := io.flush
     val file = Module(new VectorRegisterFile)
     compute.io.in <> io.in
+    if (checkStream) {
+        val decoder = Module(new VectorDecoder(enableSte = true))
+        val grouping = Module(new VectorRegisterGroups(enableSte = true))
+        decoder.io.instruction := io.in.bits.scalar.inst
+        grouping.io.instruction := io.in.bits.scalar.inst
+        grouping.io.control := decoder.io.control
+        grouping.io.vtype := io.in.bits.vector.state.vtype
+        grouping.io.vl := io.in.bits.vector.state.vl
+        grouping.io.vstart := io.in.bits.vector.state.vstart
+        compute.io.in.bits.vector.control := decoder.io.control
+        compute.io.in.bits.vector.groups := grouping.io.groups
+    }
     compute.io.read <> file.io.read
     compute.io.scalarData := io.scalarData
     compute.io.scalarAvailable := true.B
@@ -56,8 +71,150 @@ class VectorComputeHarness extends Module {
     io.data := observation.io.read(0).data
 }
 
+class FormalSteDecodeHarness extends Module {
+    val instruction = IO(Input(UInt(32.W)))
+    val admitted = IO(Output(Bool()))
+    val legal = IO(Output(Bool()))
+    val gpr = IO(Output(Bool()))
+    val decoder = Module(new VectorDecoder(enableSte = true))
+    decoder.io.instruction := instruction
+    admitted := VectorDecoder.recognized(instruction, enableSte = true)
+    legal := decoder.io.control.legal
+    gpr := decoder.io.control.scalarInfo.dest.valid
+}
+
 class VectorComputeSpec extends AnyFreeSpec with ChiselSim {
-    "consecutive scalar vector operations capture their own asynchronous PRF value" in {
+    "formal STE forms enter vector decode and archived encodings stay reserved" in {
+        simulate(new FormalSteDecodeHarness) { dut =>
+            def check(form: Int, op: Int, rd: Int, rs1: Int, rs2: Int, legal: Boolean): Unit = {
+                val inst = (BigInt(op) << 25) | (rs2 << 20) | (rs1 << 15) |
+                    (form << 12) | (rd << 7) | 0x0b
+                dut.instruction.poke(inst)
+                withClue(s"instruction=0x${inst.toString(16)} form=$form op=$op rd=$rd rs1=$rs1 rs2=$rs2: ") {
+                    dut.admitted.expect(legal)
+                    dut.legal.expect(legal)
+                    val scalarResult = form == 4 && op == 0x68 ||
+                        form == 1 && Set(0x28, 0x29, 0x2a).contains(op)
+                    if (legal) dut.gpr.expect(scalarResult && rd != 0)
+                }
+            }
+            for (id <- 0 until 32) {
+                for ((form, op, dst) <- Seq((1,0x68,29), (2,0x68,2), (2,0x28,2), (4,0x69,31),
+                    (4,0x68,29), (1,0x28,29), (1,0x29,29), (1,0x2a,29), (1,0x6a,29))) {
+                    val legalSource = id < 2
+                    check(form,op,dst,id,1,legalSource)
+                    check(form,op,dst,0,id,legalSource)
+                }
+                check(2,0x6a,id,0,1,false)
+                check(2,0x28,id,0,1,id == 2 || (id >= 16 && id < 24))
+                val ppDestination = id >= 16 && id < 24
+                // Vector SSS.ADD uses FIFO0 then FIFO1 for PP Even. Either
+                // source ordering is supported for an ordinary FIFO2 result.
+                check(2,0x68,id,0,1,id == 2 || ppDestination)
+                check(2,0x68,id,1,0,id == 2)
+                check(6,0x6c,id,8,8,ppDestination) // VVS.OR, PP Odd
+                check(6,0x2c,id,30,31,ppDestination) // RRS.OR, PP Odd
+                check(1,0x68,id,0,1,true)
+                check(1,0x6a,id,0,0,true) // A self-product may target any VRF register.
+                check(4,0x68,id,0,1,true)
+            }
+            for (op <- Seq(0x01,0x02,0x03,0x0a,0x10,0x18,0x1a,0x1b)) {
+                check(0,op,0,30,31,true)
+                check(0,op,1,30,31,false)
+            }
+            for ((form,op) <- Seq((0,0x00),(7,0x00),(6,0x40),(6,0x41),
+                (6,0x43),(6,0x45),(6,0x46),(6,0x47),(6,0x48),(5,0x5b),(5,0x5c),(4,0x6a))) {
+                check(form,op,0,0,1,false)
+            }
+            check(5,0x60,0,0,0,false)
+        }
+    }
+    "formal integer stream operands and GPR or VRF destination" in {
+        simulate(new VectorComputeHarness(checkStream = true)) { dut =>
+            val in = dut.io.in.bits
+            VectorTestUtils.clear(in)
+            VectorTestUtils.clear(dut.io.initialize)
+            dut.io.in.valid.poke(false)
+            dut.io.address.poke(0)
+            dut.io.scalarData.poke(0)
+            dut.io.registerReady.poke((BigInt(1) << 64) - 1)
+            dut.io.roundingMode.poke(0)
+            dut.io.flush.poke(false)
+            dut.io.completion.ready.poke(true)
+            dut.reset.poke(true)
+            dut.clock.step(2)
+            dut.reset.poke(false)
+
+            val mask = (BigInt(1) << 32) - 1
+            val first = Seq[BigInt](mask, 3, BigInt(1) << 31, 0, 9, 24, 56, 200)
+            val second = Seq[BigInt](2, 9, 4, mask, 7, 3, 12, 0)
+            for (lane <- 0 until 8) {
+                dut.io.streamData.get(0)(lane).poke(first(lane))
+                dut.io.streamData.get(1)(lane).poke(second(lane))
+            }
+
+            // The broadcast MAC must read the old physical destination.
+            dut.io.initialize.valid.poke(true)
+            dut.io.initialize.address.poke(4)
+            for (lane <- 0 until 8) {
+                dut.io.initialize.data(lane).poke(100 + lane)
+                dut.io.initialize.bytes(lane).poke(15)
+            }
+            dut.clock.step()
+            dut.io.initialize.valid.poke(false)
+
+            var writes = 0
+            val expectedScalar = Seq(first.zip(second).map { case (a,b) => a*b }.sum,
+                first.head + second.head, first.head - second.head, first.head * second.head)
+            var scalars = 0
+            def tick(): Unit = {
+                if (dut.io.completion.valid.peek().litToBoolean && dut.io.completion.bits.scalar.valid.peek().litToBoolean) {
+                    dut.io.completion.bits.scalar.bits.destination.expect(10 + scalars)
+                    dut.io.completion.bits.scalar.bits.data.expect(expectedScalar(scalars) & mask)
+                    scalars += 1
+                }
+                if (dut.io.writeback.valid.peek().litToBoolean) {
+                    val index = dut.io.writeback.bits.address.peek().litValue.toInt - 40
+                    assert(index == writes)
+                    for (lane <- 0 until 8) {
+                        val a = first(lane)
+                        val b = second(lane)
+                        val expected = index match {
+                            case 0 => a + b
+                            case 1 => first.head * b + (100 + lane)
+                            case 2 => a * b
+                        }
+                        dut.io.writeback.bits.data(lane).expect(expected & mask)
+                    }
+                    writes += 1
+                }
+                dut.clock.step()
+            }
+            val operations = Seq((1,0x68), (4,0x69), (1,0x6a), (4,0x68), (1,0x28), (1,0x29), (1,0x2a))
+            for (((form, op), index) <- operations.zipWithIndex) {
+                val instruction = (BigInt(op) << 25) | (1 << 20) |
+                    (form << 12) | ((8 + index) << 7) | 0x0b
+                in.vector.source(2)(0).poke(4)
+                in.scalar.inst.poke(instruction)
+                in.scalar.robIdx.poke(index)
+                val scalarResult = index >= 3
+                in.scalar.prd.poke(if (scalarResult) 10 + index - 3 else 0)
+                in.vector.destination.count.poke(if (scalarResult) 0 else 1)
+                in.vector.destination.physical(0).poke(40 + index)
+                in.vector.state.vtype.poke(if (scalarResult) BigInt(1) << 31 else BigInt(0x10))
+                in.vector.state.vl.poke(if (scalarResult) 0 else 8)
+                in.vector.state.vstart.poke(if (scalarResult) 3 else 0)
+                dut.io.in.valid.poke(true)
+                dut.io.in.ready.expect(true)
+                tick()
+            }
+            dut.io.in.valid.poke(false)
+            for (_ <- 0 until 16) tick()
+            assert(writes == 3 && scalars == expectedScalar.size)
+        }
+    }
+
+    "consecutive scalar capture" in {
         simulate(new VectorComputeHarness) { dut =>
             VectorTestUtils.clear(dut.io.in.bits); VectorTestUtils.clear(dut.io.initialize)
             dut.io.in.valid.poke(false); dut.io.address.poke(0); dut.io.scalarData.poke(0)

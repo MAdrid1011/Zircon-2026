@@ -7,10 +7,10 @@ object Elaborate {
         val options = args.filter(_.startsWith("--"))
         val remaining = args.filterNot(_.startsWith("--"))
         require(
-            options.forall(option => Set("--simulation", "--bsg", "--scratchpad")(option) ||
+            options.forall(option => Set("--simulation", "--bsg", "--scratchpad", "--ste")(option) ||
                 option.startsWith("--profile=") || option.startsWith("--l2-sets=") ||
                 option.startsWith("--prefix=")),
-            "Usage: runMain Elaborate [--simulation] [--bsg] [--profile=system|performance] [--scratchpad] [--l2-sets=N] [--prefix=NAME] [output-directory]",
+            "Usage: runMain Elaborate [--simulation] [--bsg] [--profile=system|performance] [--scratchpad] [--ste] [--l2-sets=N] [--prefix=NAME] [output-directory]",
         )
         require(remaining.length <= 1, "Only one output directory may be specified")
         val simulation = options.contains("--simulation")
@@ -38,6 +38,7 @@ object Elaborate {
             l2Params = l2Params,
             profile = profile,
             scratchpadEnabled = options.contains("--scratchpad"),
+            enableSte = options.contains("--ste"),
             rtlPrefix = modulePrefix.getOrElse(""),
         )
         ChiselStage.emitSystemVerilogFile(

@@ -162,7 +162,9 @@ class DualPortMaskedRam(
 /** A wide RAM split into independent stripes with replicated write-address registers.
   *
   * The caller presents the write address at least one cycle before a write and keeps
-  * it unchanged through the write edge. Reads retain DualPortMaskedRam's registered-
+  * it unchanged through the write edge. In pipelined address mode, writeAddress
+  * instead supplies the next cycle's write row; the RW port address identifies
+  * the current write. Reads retain DualPortMaskedRam's registered-
   * address timing. Splitting the payload gives every physical stripe a local address
   * source instead of placing all SRAM write-address pins on one high-fanout net.
   */
@@ -174,7 +176,8 @@ class StripedDualPortMaskedRam(
     backend: DualPortRamBackend,
     readWritePort: Int = 0,
     fullWriteOnly: Boolean = false,
-    writeCycleReadUnused: Boolean = false
+    writeCycleReadUnused: Boolean = false,
+    pipelinedWriteAddress: Boolean = false
 ) extends RawModule {
     require(depth >= 2 && isPow2(depth) && lanes > 0 && laneBits > 0)
     require(stripes > 1 && lanes % stripes == 0)
@@ -194,7 +197,9 @@ class StripedDualPortMaskedRam(
         val write = selectedEnable &&
             (if (fullWriteOnly) selectedWriteAll else selectedMask.orR)
         when(write) {
-            assert(stripeWriteAddress.head === io.writeAddress,
+            val expectedRow = if (!pipelinedWriteAddress) io.writeAddress
+                else if (readWritePort == 0) io.addra else io.addrb
+            assert(stripeWriteAddress.head === expectedRow,
                 "Striped RAM write address must be prepared one cycle before write")
         }
     }

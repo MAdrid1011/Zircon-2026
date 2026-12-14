@@ -11,6 +11,7 @@ class DecoderIO(p: FrontendParams) extends Bundle {
 class Decoder(
     p: FrontendParams = FrontendParams(),
     support: DecodeSupport = DecodeSupport.current,
+    enableSte: Boolean = false,
 ) extends RawModule {
     val io = IO(new DecoderIO(p))
     val inst = io.in.inst
@@ -41,7 +42,7 @@ class Decoder(
     val usesRounding = any(_.rounding)
     val validRounding = !usesRounding || inst(14, 12) <= 4.U || inst(14, 12) === 7.U
     val vector = if (support.units.contains(DecodeUnit.Vector)) {
-        val decoder = Module(new VectorDecoder)
+        val decoder = Module(new VectorDecoder(enableSte))
         decoder.io.instruction := inst
         Some(decoder.io.control)
     } else None

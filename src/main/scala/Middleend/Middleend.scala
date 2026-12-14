@@ -102,6 +102,7 @@ class Middleend(
     val privileged: Boolean = true,
     val vectorEnabled: Boolean = false,
     val vectorParams: VectorParams = VectorParams(),
+    val enableSte: Boolean = false,
 ) extends Module {
     require(frontendParams.fetchWidth >= issueParams.dispatchWidth)
 
@@ -133,7 +134,7 @@ class Middleend(
     val instructions = io.frontend.out.map(_.bits.instruction)
     val decoders = Seq.fill(width)(Module(new Decoder(frontendParams,
         if (privileged) DecodeSupport.current else if (vectorEnabled) DecodeSupport.performance
-        else DecodeSupport.performance.copy(units = DecodeSupport.performance.units - DecodeUnit.Vector))))
+        else DecodeSupport.performance.copy(units = DecodeSupport.performance.units - DecodeUnit.Vector), enableSte)))
     decoders.zip(instructions).foreach { case (decoder, instruction) => decoder.io.in := instruction }
     // PD classifies scalar and RVV operands before FQ stores their domain bits.
     val renameInstructions = instructions
@@ -148,11 +149,11 @@ class Middleend(
     })) else None
     val configurationPending = if (vectorEnabled) Some(RegInit(false.B)) else None
     val vectorCandidates = VecInit(decoders.zipWithIndex.map { case (decoder, lane) =>
-        io.frontend.out(lane).valid && vectorEnabled.B && VectorDecoder.recognized(instructions(lane).inst)
+        io.frontend.out(lane).valid && vectorEnabled.B && VectorDecoder.recognized(instructions(lane).inst, enableSte)
     })
     val vectorSelection = PriorityEncoderOH(vectorCandidates.asUInt)
     val vectorCandidateGroups = if (vectorEnabled) instructions.map { instruction =>
-        new VectorGroupCounts(instruction.inst, vectorState.get.vtype)
+        new VectorGroupCounts(instruction.inst, vectorState.get.vtype, enableSte)
     } else Seq.empty
     vectorCandidateGroups.foreach(groups => assert(PopCount(groups.allocationClasses) === 1.U))
     val vectorAllocationBanks = if (vectorEnabled)
@@ -163,9 +164,9 @@ class Middleend(
         !Mux1H(vectorSelection, vectorCandidateGroups.map(_.allocationBlocked(rename.io.bankAvailable)))
     }.getOrElse(true.B)
     val vectorInstruction = Mux1H(vectorSelection, instructions.map(_.inst))
-    val vectorControl = if (vectorEnabled) Some(Module(new VectorDecoder)) else None
+    val vectorControl = if (vectorEnabled) Some(Module(new VectorDecoder(enableSte))) else None
     vectorControl.foreach(_.io.instruction := vectorInstruction)
-    val vectorGroups = if (vectorEnabled) Some(Module(new VectorRegisterGroups)) else None
+    val vectorGroups = if (vectorEnabled) Some(Module(new VectorRegisterGroups(enableSte))) else None
     vectorGroups.foreach { groups =>
         groups.io.instruction := vectorInstruction
         groups.io.control := vectorControl.get.io.control
@@ -460,6 +461,7 @@ class Middleend(
         rename.io.previewBanks := vectorStageBanks.get
         rename.io.accept := (accepted & vectorStageSelection).orR
         val metadata = Wire(new VectorInstructionMetadata)
+        metadata.streamIndex := VecInit.fill(2)(0.U(32.W))
         metadata.control := vectorControl.get.io.control
         metadata.groups := groups
         metadata.source := rename.io.source
@@ -497,7 +499,11 @@ class Middleend(
         }.elsewhen(port.configuration.valid && !io.commit.flush) {
             vectorState.get := port.configuration.bits
         }
-        when(vectorDecodeFire && !io.commit.restore) { vectorState.get.vstart := 0.U }
+        val issuedInst = Mux1H(vectorSelection, instructions.map(_.inst))
+        val preservesVstart = if (enableSte) VectorStreamInstruction.preservesVstart(issuedInst) else false.B
+        when(vectorDecodeFire && !preservesVstart && !io.commit.restore) {
+            vectorState.get.vstart := 0.U
+        }
         when(vectorDecodeFire) {
             assert(writesVector === vectorAllocationBanks.get.orR,
                 "Legal vector destination classes must match allocated banks")

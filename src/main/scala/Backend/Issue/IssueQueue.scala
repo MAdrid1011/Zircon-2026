@@ -69,6 +69,12 @@ class IssueQueueIO(p: BackendParams, q: IssueQueueParams, directWakeupCandidates
         val issue = Output(new VectorInstructionMetadata)
         val ready = Input(UInt(64.W))
         val wakeup = Input(Vec(2, Valid(UInt(6.W))))
+        val streamReady = Input(UInt(q.entries.W))
+        val ppReady = Input(UInt(q.entries.W))
+        val streamHead = Input(Valid(UInt(p.robWidth.W)))
+        val streamCandidates = Output(Vec(q.entries, new VectorInstructionMetadata))
+        val streamCandidateRob = Output(Vec(q.entries, UInt(p.robWidth.W)))
+        val streamCandidateInst = Output(Vec(q.entries, UInt(32.W)))
     }) else None
     val wakeup = Input(Vec(q.wakeupPorts, new BackendWakeup(p)))
     val directWakeup = if (directWakeupCandidates > 0) {
@@ -119,6 +125,7 @@ class IssueQueue(
     val directWakeupCandidates: Int = 0,
     val orderedIssue: Boolean = false,
     val parallelSpeculationSummary: Boolean = false,
+    val enableSte: Boolean = true,
 ) extends Module {
     override def desiredName: String = s"${q.profile.label}IssueQueue"
 
@@ -467,7 +474,25 @@ class IssueQueue(
         // comparisons without adding a wide PRF bypass or another data port.
         val resourceEntry = if (vectorEnabled) awakened(position) else entries(position)
         val oldest = !olderSlots(position).orR
-        val issueReady = ageAllowed && notIssued && operandsReady(item) &&
+        if (vectorEnabled && !enableSte) {
+            val vector = io.vector.get
+            vector.streamCandidates(position) := 0.U.asTypeOf(new VectorInstructionMetadata)
+            vector.streamCandidateRob(position) := 0.U
+            vector.streamCandidateInst(position) := 0.U
+        }
+        val streamAllowed = if (vectorEnabled && enableSte) {
+            io.vector.get.streamCandidates(position) := entries(position).vector.get
+            io.vector.get.streamCandidateRob(position) := item.robIdx
+            io.vector.get.streamCandidateInst(position) := item.inst
+            val configReady = io.vector.get.streamHead.valid &&
+                io.vector.get.streamHead.bits === item.robIdx
+            MuxCase(true.B, Seq(
+                VectorPpInstruction.recognized(item.inst) -> io.vector.get.ppReady(position),
+                (VectorStreamInstruction.arithmetic(item.inst) || VectorStreamInstruction.ppOdd(item.inst)) ->
+                    io.vector.get.streamReady(position),
+                VectorStreamInstruction.config(item.inst) -> configReady))
+        } else true.B
+        val issueReady = streamAllowed && ageAllowed && notIssued && operandsReady(item) &&
             !losesReadiness && resourceReady(resourceEntry, oldest)
         val issueEligible = live && issueReady
         candidates(position) := issueReady
