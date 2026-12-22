@@ -62,6 +62,10 @@ object VectorElementWidths {
 }
 
 class VectorDecodeControl extends Bundle {
+    val streamArithmetic = Bool()
+    val streamWideFirst = Bool()
+    val streamConfig = Bool()
+    val writesResult = Bool()
     val recognized = Bool()
     val legal = Bool()
     val execution = UInt(3.W)
@@ -82,15 +86,17 @@ class VectorDecodeControl extends Bundle {
 }
 
 object VectorDecoder {
-    def recognized(inst: UInt): Bool = inst(6, 0) === "h57".U ||
+    def recognized(inst: UInt, enableSte: Boolean): Bool =
+        (if (enableSte) VectorStreamInstruction.recognized(inst) else false.B) ||
+        inst(6, 0) === "h57".U ||
         (inst(6, 0) === "h07".U || inst(6, 0) === "h27".U) && inst(14, 12) =/= 2.U
 
-    def scalarOperands(inst: UInt): FrontendRegisterInfo = {
+    def scalarOperands(inst: UInt, enableSte: Boolean): FrontendRegisterInfo = {
         val info = WireDefault(0.U.asTypeOf(new FrontendRegisterInfo))
         val form = inst(14, 12)
         val arithmetic = inst(6, 0) === "h57".U && form =/= 7.U
         val configuration = inst(6, 0) === "h57".U && form === 7.U
-        val memory = inst(6, 0) =/= "h57".U && recognized(inst)
+        val memory = (inst(6, 0) === 0x07.U || inst(6, 0) === 0x27.U) && inst(14, 12) =/= 2.U
         val scalarMove = arithmetic && inst(31, 26) === 0x10.U && inst(25) &&
             inst(19, 15) === 0.U && (form === 1.U || form === 2.U)
         info.src(0).index := inst(19, 15)
@@ -107,6 +113,15 @@ object VectorDecoder {
         info.dest.isFp := scalarMove && form === 1.U
         for (source <- info.src) when(!source.isFp && source.index === 0.U) { source.valid := false.B }
         when(!info.dest.isFp && info.dest.index === 0.U) { info.dest.valid := false.B }
+        if (enableSte) when(VectorStreamInstruction.recognized(inst)) {
+            info := 0.U.asTypeOf(new FrontendRegisterInfo)
+            info.src(0).index := inst(19,15)
+            info.src(0).valid := (VectorStreamInstruction.config(inst) || VectorStreamInstruction.ppOdd(inst)) && inst(19,15).orR
+            info.src(1).index := inst(24,20)
+            info.src(1).valid := (VectorStreamInstruction.formalConfig(inst) || VectorStreamInstruction.ppOdd(inst)) && inst(24,20).orR
+            info.dest.index := inst(11,7)
+            info.dest.valid := VectorStreamInstruction.writesGpr(inst) && inst(11,7).orR
+        }
         info
     }
 }
@@ -114,7 +129,7 @@ object VectorDecoder {
 /** RVV operand classification precedes the scalar RAT reads. Register group
   * widths are formed separately from the instruction's configuration snapshot.
   */
-class VectorDecoder extends RawModule {
+class VectorDecoder(enableSte: Boolean = false) extends RawModule {
     val io = IO(new Bundle {
         val instruction = Input(UInt(32.W))
         val control = Output(new VectorDecodeControl)
@@ -129,7 +144,7 @@ class VectorDecoder extends RawModule {
     val arithmetic = opcode === "h57".U && !configuration
     val control = WireDefault(0.U.asTypeOf(new VectorDecodeControl))
     control.recognized := arithmetic || configuration || load || store
-    control.scalarInfo := VectorDecoder.scalarOperands(inst)
+    control.scalarInfo := VectorDecoder.scalarOperands(inst, enableSte)
     control.scalar := form === 4.U || form === 5.U || form === 6.U
     control.immediate := form === 3.U
     control.floating := form === 1.U || form === 5.U
@@ -394,6 +409,31 @@ class VectorDecoder extends RawModule {
         control.readsVs1 := inst(26)
         control.readsVs2 := store
     }
+    if (enableSte) when(VectorStreamInstruction.recognized(inst)) {
+        val streamMac = VectorStreamInstruction.mac(inst)
+        val streamElementwise = VectorStreamInstruction.elementwise(inst)
+        val vectorPpOdd = VectorPpInstruction.formalOdd(inst)
+        val streamProduct = VectorStreamInstruction.mul(inst) || VectorStreamInstruction.dot(inst)
+        control := 0.U.asTypeOf(new VectorDecodeControl)
+        control.recognized := true.B
+        control.legal := true.B
+        control.streamArithmetic := VectorStreamInstruction.arithmetic(inst)
+        control.streamWideFirst := VectorStreamInstruction.wideFirst(inst)
+        control.streamConfig := VectorStreamInstruction.config(inst)
+        control.execution := Mux(streamMac || streamProduct, VectorExecution.Multiply.U,
+            Mux(streamElementwise || VectorStreamInstruction.ppOdd(inst) || vectorPpOdd, VectorExecution.ALU.U, VectorExecution.Configuration.U))
+        control.operation := Mux(streamMac, 0x10.U, Mux(streamProduct, MultiplyOp.MUL,
+            Mux(VectorStreamInstruction.ppOdd(inst) || vectorPpOdd, EXEOp.OR, Mux(VectorStreamInstruction.sub(inst), EXEOp.SUB, EXEOp.ADD))))
+        control.reverse := VectorStreamInstruction.sub(inst)
+        control.readsVs1 := vectorPpOdd
+        control.readsVs2 := vectorPpOdd
+        control.readsDestination := streamMac
+        control.writesVector := VectorStreamInstruction.writesVrf(inst)
+        control.writesResult := VectorStreamInstruction.directOutput(inst) ||
+            VectorStreamInstruction.ppEven(inst) || VectorStreamInstruction.ppOdd(inst) ||
+            VectorPpInstruction.formalEven(inst) || vectorPpOdd
+        control.scalarInfo := VectorDecoder.scalarOperands(inst, enableSte)
+    }
     io.control := control
 }
 
@@ -409,7 +449,7 @@ class VectorRegisterGroupInfo extends Bundle {
 /** Parallel operand-shape decode. Register allocation depends on these bits,
   * not on an execution/operation encoding followed by another decoder.
   */
-class VectorGrouping(inst: UInt) {
+class VectorGrouping(inst: UInt, enableSte: Boolean = false) {
     private val opcode = inst(6, 0)
     private val form = inst(14, 12)
     private val funct = inst(31, 26)
@@ -453,12 +493,14 @@ class VectorGrouping(inst: UInt) {
         (form === 1.U || form === 2.U)
     private val population = arithmetic && form === 2.U && funct === 0x10.U &&
         (inst(19, 15) === 16.U || inst(19, 15) === 17.U)
-    val writesVector = arithmetic && !scalarMove && !population || memory && opcode === "h07".U
+    val writesVector = arithmetic && !scalarMove && !population ||
+        (if (enableSte) VectorStreamInstruction.writesVrf(inst) else false.B) ||
+        memory && opcode === "h07".U
 }
 
 /** Shared count decode for allocation preview and the complete group payload. */
-class VectorGroupCounts(inst: UInt, vtype: UInt) {
-    val shape = new VectorGrouping(inst)
+class VectorGroupCounts(inst: UInt, vtype: UInt, enableSte: Boolean = false) {
+    val shape = new VectorGrouping(inst, enableSte)
     val lmul = vtype(2, 0)
     val sew = vtype(5, 3)
     val memory = shape.memory
@@ -568,7 +610,7 @@ class VectorGroupCounts(inst: UInt, vtype: UInt) {
     }
 }
 
-class VectorRegisterGroups extends RawModule {
+class VectorRegisterGroups(enableSte: Boolean = false) extends RawModule {
     val io = IO(new Bundle {
         val instruction = Input(UInt(32.W))
         val control = Input(new VectorDecodeControl)
@@ -578,7 +620,7 @@ class VectorRegisterGroups extends RawModule {
         val groups = Output(new VectorRegisterGroupInfo)
     })
     val inst = io.instruction
-    val counts = new VectorGroupCounts(inst, io.vtype)
+    val counts = new VectorGroupCounts(inst, io.vtype, enableSte)
     import counts._
     val widths = VectorElementWidths(inst, io.control, sew)
     val destinationExponent = lmul.asSInt.pad(5) + widths._1.zext.pad(5) - sew.zext.pad(5)
@@ -605,13 +647,16 @@ class VectorRegisterGroups extends RawModule {
     when(serial && io.control.operation === VectorSerialOperation.Compress.U) {
         groups.sourceCount(1) := 1.U
     }
+    val preserveDestination = (!enableSte.B || !io.control.streamArithmetic) &&
+        (!io.vtype(6) || !inst(25) && !io.vtype(7) || io.vl === 0.U || io.vstart.orR)
     val needOldDestination = io.control.writesVector &&
-        (io.control.writesMask || io.control.readsDestination || !io.vtype(6) || !inst(25) && !io.vtype(7) ||
-            io.vl === 0.U || io.vstart.orR)
+        (io.control.writesMask || io.control.readsDestination || preserveDestination)
     groups.sourceCount(2) := Mux(needOldDestination, destinationCount, 0.U)
     groups.destinationBase := inst(11, 7)
     groups.destinationCount := allocationCount
-    groups.mask := !inst(25) && !whole && !maskMemory && !wholeMove &&
+    val stream = if (enableSte) VectorStreamInstruction.recognized(inst) else false.B
+    groups.mask := !stream &&
+        !inst(25) && !whole && !maskMemory && !wholeMove &&
         io.control.execution =/= VectorExecution.Configuration.U
     val alignment = Mux(whole || maskMemory || wholeMove, totalCount, count) - 1.U
     val alignedDestination = singleDestination || (groups.destinationBase & alignment) === 0.U
@@ -635,6 +680,10 @@ class VectorRegisterGroups extends RawModule {
             (!groups.mask || io.control.writesMask || groups.destinationBase =/= 0.U))
     when(whole || maskMemory || wholeMove) {
         groups.legal := alignedSources && alignedDestination && groups.destinationBase +& totalCount <= 32.U
+    }
+    if (enableSte) when(io.control.streamArithmetic || io.control.writesResult) {
+        groups.legal := VectorStreamInstruction.scalarInputs(inst) || VectorStreamInstruction.ppOdd(inst) || VectorStreamInstruction.dot(inst) || !io.vtype(31) &&
+            sew === 2.U && lmul === 0.U && io.vl === 8.U && io.vstart === 0.U
     }
     io.groups := groups
 }

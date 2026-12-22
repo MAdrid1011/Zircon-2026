@@ -23,12 +23,13 @@ class Frontend(
     issue: IssueParams = IssueParams(),
     ramBackend: DualPortRamBackend = DualPortRamBackend.Vivado,
     vectorEnabled: Boolean = false,
+    enableSte: Boolean = false,
 ) extends Module {
     val io = IO(new FrontendIO(p, c, tlbEnabled, issue.dispatchWidth))
     val npc = Module(new NPC(p))
     val pr = Module(new Predict(p, ramBackend))
     val ic = Module(new ICache(p, c.copy(tlbEnabled = tlbEnabled)))
-    val pd = Module(new PreDecoders(p, vectorEnabled))
+    val pd = Module(new PreDecoders(p, vectorEnabled, enableSte))
     val fq = Module(new FetchQueue(p, issue.dispatchWidth))
 
     val if1Fire = Wire(Bool())
@@ -142,7 +143,7 @@ class Frontend(
     instPkgFQIn.ftqIdx := 0.U
     for (slot <- 0 until p.fetchWidth) {
         val instruction = instPkgPD.instructions(slot)
-        val registerInfo = Module(new RegisterInfoDecoder(vectorEnabled))
+        val registerInfo = Module(new RegisterInfoDecoder(vectorEnabled, enableSte))
         registerInfo.io.inst := instruction.inst
         registerInfo.io.fields.cfiClass := pdCfiClass(slot)
         registerInfo.io.fields.immediate := 0.U

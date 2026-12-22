@@ -16,6 +16,12 @@ class VectorComputeTask(p: BackendParams) extends Bundle {
     val last = Bool()
     val configuration = Bool()
     val writesVector = Bool()
+    val memoryOutput = Bool()
+    val vectorPp = Bool()
+    val streamGpr = Bool()
+    val dot = Bool()
+    val scalarPp = Bool()
+    val scalarPpOdd = Bool()
     val fma = Bool()
     val state = new VectorCSRState
     val scalar = Valid(new VectorScalarWrite(p))
@@ -25,9 +31,16 @@ class VectorComputeTask(p: BackendParams) extends Bundle {
   * arithmetic lanes. SEW8/16 reuse lanes over subelements; SEW32 issues one
   * complete physical register per cycle, including across LMUL groups.
   */
-class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMultiply: Boolean = false) extends Module {
+class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMultiply: Boolean = false,
+    val enableSte: Boolean = true) extends Module {
     val io = IO(new Bundle {
         val in = Flipped(Decoupled(new VectorInstruction(p)))
+        val streamRead = Output(new VectorStreamToken(p))
+        val streamData = Input(Vec(2, Vec(8, UInt(32.W))))
+        val streamConfig = Decoupled(new VectorStreamConfig(p))
+        val memoryOutput = Output(Valid(new VectorResultPacket(p)))
+        val scalarPp = Output(Valid(new ScalarPpResult(p)))
+        val ppProduce = Output(Valid(new VectorResultPacket(p)))
         val read = Flipped(Vec(3, new VectorRegisterRead(VectorParams())))
         val scalarAddress = Output(UInt(p.tagWidth.W))
         val scalarData = Input(UInt(32.W))
@@ -49,7 +62,7 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     val busy = RegInit(false.B)
     val prepare = RegInit(0.U(2.W)) // 0=mask/rs1, 1=rs2, 2=collected task.
     val scalar = Reg(UInt(32.W))
-    val registerVtype = Reg(UInt(32.W))
+    val secondScalar = Reg(UInt(32.W))
     val mask = Reg(UInt(256.W))
     val group = RegInit(0.U(3.W))
     val groupOH = RegInit(1.U(8.W))
@@ -64,15 +77,21 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     val configuration = Module(new VectorConfiguration)
     val control = instruction.vector.control
     val state = instruction.vector.state
-    val sew = state.vtype(5, 3)
+    val inst = instruction.scalar.inst
+    val scalarStream = if (enableSte) VectorStreamInstruction.scalarInputs(inst) || VectorStreamInstruction.ppOdd(inst) else false.B
+    val dot = if (enableSte) VectorStreamInstruction.dot(inst) else false.B
+    val streamConfig = if (enableSte) control.streamConfig else false.B
+    val writesResult = if (enableSte) control.writesResult else false.B
+    val sew = if (enableSte) Mux(scalarStream || dot, 2.U, state.vtype(5, 3)) else state.vtype(5, 3)
     val isConfiguration = control.execution === VectorExecution.Configuration.U
-    val scalarMove = !isConfiguration && !control.writesVector
+    val scalarMove = !isConfiguration && !control.writesVector && !writesResult
     val wholeMove = instruction.scalar.inst(31, 26) === 0x27.U && instruction.scalar.inst(14, 12) === 3.U
     val effectiveVl = Mux(wholeMove,
         instruction.vector.destination.count.pad(32) << Mux(sew === 0.U, 5.U, Mux(sew === 1.U, 4.U, 3.U)), state.vl)
     val subelementLast = Mux(sew === 0.U, 3.U, Mux(sew === 1.U, 1.U, 0.U))
     val lastSubelement = isConfiguration || scalarMove || subelement === subelementLast
-    val lastGroup = isConfiguration || scalarMove || group +& 1.U === instruction.vector.destination.count
+    val lastGroup = isConfiguration || scalarMove || writesResult ||
+        group +& 1.U === instruction.vector.destination.count
     val last = lastSubelement && lastGroup
 
     // The scalar PRF has asynchronous reads. Select the incoming tag while
@@ -87,10 +106,46 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
         io.read(port).address := readAddresses(port)
         io.read(port).oneHot := UIntToOH(readAddresses(port), 64)
     }
-    val inst = instruction.scalar.inst
+    val configValid = if (enableSte) {
+        io.streamRead.rob := instruction.scalar.robIdx
+        io.streamRead.sources := VecInit(Seq(inst(15), inst(20)))
+        io.streamRead.index := instruction.vector.streamIndex
+        io.streamRead.wideFirst := control.streamWideFirst
+        io.streamRead.scalarSecond := scalarStream
+        val formalCfg = VectorStreamInstruction.formalConfig(inst)
+        val cfgOp = inst(31,25)
+        val outputCfg = cfgOp === 0x18.U || cfgOp === 0x1b.U
+        val dimensionCfg = cfgOp === 0x0a.U
+        val dimension = secondScalar(4,3)
+        val layoutSelector = !secondScalar(31,5).orR && secondScalar(2,0) === 3.U
+        val layoutCfg = formalCfg && layoutSelector && (
+            cfgOp === 0x0b.U || dimensionCfg && dimension.orR ||
+            secondScalar === 3.U && (cfgOp === 0x1a.U || cfgOp === 0x18.U))
+        val inputSelector = !secondScalar(31,5).orR && secondScalar(2,0) < 2.U
+        val inputDimension = inputSelector && Mux(dimensionCfg,
+            dimension.orR && scalar.orR, !scalar(1,0).orR)
+        val reuseEmpty = VectorStreamInstruction.reuseEmpty(inst)
+        io.streamConfig.bits.output := !layoutCfg && outputCfg
+        io.streamConfig.bits.layout := layoutCfg
+        io.streamConfig.bits.layoutOp := cfgOp
+        io.streamConfig.bits.dimension := dimension
+        io.streamConfig.bits.stream := reuseEmpty || secondScalar(0)
+        io.streamConfig.bits.nativeInput := formalCfg && (cfgOp === 0x1a.U || cfgOp === 0x1c.U)
+        io.streamConfig.bits.field := MuxLookup(cfgOp, 0.U(4.W))(Seq(
+            0x01.U -> 2.U, 0x02.U -> 3.U, 0x03.U -> 4.U, 0x0a.U -> 12.U, 0x0b.U -> 13.U,
+            0x10.U -> 5.U, 0x11.U -> 14.U, 0x18.U -> 11.U, 0x19.U -> 11.U, 0x1a.U -> 11.U, 0x1b.U -> 1.U, 0x1c.U -> 11.U))
+        io.streamConfig.bits.value := scalar
+        io.streamConfig.bits.sqTail := instruction.scalar.sqTail
+        reuseEmpty || layoutCfg || Mux(dimensionCfg || cfgOp === 0x0b.U, inputDimension,
+            Mux(outputCfg, secondScalar === 2.U, secondScalar < 2.U))
+    } else {
+        io.streamRead := 0.U.asTypeOf(io.streamRead)
+        io.streamConfig.bits := 0.U.asTypeOf(io.streamConfig.bits)
+        false.B
+    }
     val vsetImmediate = inst(31, 30) === 3.U
     val vsetRegister = inst(31, 25) === "h40".U
-    configuration.io.request.vtype := Mux(vsetRegister, registerVtype,
+    configuration.io.request.vtype := Mux(vsetRegister, secondScalar,
         Mux(vsetImmediate, inst(29, 20).pad(32), inst(30, 20).pad(32)))
     configuration.io.request.avl := Mux(vsetImmediate, inst(19, 15).pad(32), scalar)
     configuration.io.request.rs1Zero := inst(19, 15) === 0.U
@@ -118,9 +173,20 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     val groupReady = (0 until 3).map(port =>
         group >= instruction.vector.groups.sourceCount(port) || io.registerReady(readAddresses(port))).reduce(_ && _)
     val configurationReady = !configurationValid || io.completion.ready && !arithmetic.io.out.valid
+    val canCollectConfig = if (enableSte) {
+        val sendConfig = busy && prepare === 2.U && streamConfig &&
+            configurationReady && !io.flush
+        when(sendConfig) { assert(configValid, "Unsupported stream configuration selector") }
+        io.streamConfig.valid := sendConfig && configValid
+        !streamConfig || !configValid || io.streamConfig.ready
+    } else {
+        io.streamConfig.valid := false.B
+        true.B
+    }
     io.readRequest := busy && (prepare =/= 2.U || collectorReady)
     val collect = busy && prepare === 2.U &&
-        Mux(isConfiguration, configurationReady, collectorReady && groupReady && io.readAvailable) && !io.flush
+        Mux(isConfiguration, configurationReady && canCollectConfig,
+            collectorReady && groupReady && io.readAvailable) && !io.flush
     val inputConfiguration = io.in.bits.vector.control.execution === VectorExecution.Configuration.U
     val inputScalar = io.in.bits.vector.control.scalar ||
         inputConfiguration && io.in.bits.scalar.inst(31, 30) =/= 3.U
@@ -140,10 +206,23 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     incoming.last := last
     incoming.configuration := isConfiguration
     incoming.writesVector := control.writesVector
+    if (enableSte) {
+        incoming.memoryOutput := VectorStreamInstruction.directOutput(inst)
+        incoming.vectorPp := VectorPpInstruction.recognized(inst)
+        incoming.streamGpr := VectorStreamInstruction.writesGpr(inst)
+        incoming.dot := dot
+        incoming.scalarPp := VectorStreamInstruction.ppEven(inst) || VectorStreamInstruction.ppOdd(inst)
+        incoming.scalarPpOdd := VectorStreamInstruction.ppOdd(inst)
+    }
     incoming.state := state
     incoming.state.vl := configuration.io.vl
     incoming.state.vtype := configuration.io.vtype
     incoming.state.vstart := 0.U
+    when(streamConfig) {
+        incoming.state.vl := state.vl
+        incoming.state.vtype := state.vtype
+        incoming.state.vstart := state.vstart
+    }
     incoming.scalar.valid := (isConfiguration || scalarMove) && instruction.scalar.prd.orR
     incoming.scalar.bits.destination := instruction.scalar.prd
     val scalarElement = io.read(0).data(0)
@@ -173,6 +252,7 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     incoming.bytes := Mux(sew === 0.U, (1.U(4.W) << subelement)(3, 0),
         Mux(sew === 1.U, Mux(subelement(0), 12.U, 3.U), 15.U))
     val immediate = Cat(Fill(27, inst(19)), inst(19, 15))
+    val standardArithmetic = if (enableSte) !control.streamArithmetic else true.B
     val signedA = !control.floating &&
         (control.execution === VectorExecution.ALU.U && control.operation === EXEOp.SRA ||
             control.minmax && !control.unsigned ||
@@ -189,16 +269,23 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
         val element = Mux(sew === 0.U, Cat(group, lane.U(3.W), subelement),
             Mux(sew === 1.U, Cat(group, lane.U(3.W), subelement(0)), Cat(group, lane.U(3.W))))
         val enabled = !instruction.vector.groups.mask || mask(element)
-        val body = element >= state.vstart && element < effectiveVl
-        active(lane) := control.writesVector && body && enabled
+        val vectorBody = element >= state.vstart && element < effectiveVl
+        val body = if (enableSte) Mux(scalarStream, lane.U === 0.U, dot || vectorBody) else vectorBody
+        active(lane) := (control.writesVector || writesResult || incoming.streamGpr) && body && enabled
         fill(lane) := control.writesVector && !wholeMove && state.vstart < effectiveVl && element >= state.vstart &&
             (element >= effectiveVl && state.vtype(6) || body && !enabled && state.vtype(7))
-        val vs2 = Mux(instruction.vector.groups.sourceCount(0).orR, io.read(0).data(lane) >> shift, 0.U)
-        val vs1 = Mux(control.scalar, scalar,
-            Mux(control.immediate, immediate, Mux(wholeMove, 0.U,
-                io.read(1).data(lane) >> shift)))
-        val operandA = extend(vs2, signedA)
-        val operandB = extend(vs1, signedB)
+        val registerVs2 = Mux(instruction.vector.groups.sourceCount(0).orR, io.read(0).data(lane) >> shift, 0.U)
+        val registerVs1 = Mux(control.scalar, scalar, Mux(control.immediate, immediate,
+            Mux(wholeMove, 0.U, io.read(1).data(lane) >> shift)))
+        val (operandA, operandB) = if (enableSte) {
+            val vs2 = Mux(control.streamArithmetic, io.streamData(1)(lane), registerVs2)
+            val streamVs1 = Mux(control.streamWideFirst, io.streamData(0)(lane), io.streamData(0)(0))
+            val vs1 = Mux(control.streamArithmetic, streamVs1, registerVs1)
+            (Mux(incoming.scalarPpOdd, secondScalar, extend(vs2, signedA)),
+                Mux(incoming.scalarPpOdd, scalar, extend(vs1, signedB)))
+        } else {
+            (extend(registerVs2, signedA), extend(registerVs1, signedB))
+        }
         val shifting = control.execution === VectorExecution.ALU.U &&
             (control.operation === EXEOp.SLL || control.operation === EXEOp.SRL || control.operation === EXEOp.SRA)
         incoming.arithmetic.source(1)(lane) := Mux(shifting,
@@ -208,7 +295,7 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
         val destinationOperand = Mux(control.floating, io.read(2).data(lane),
             extend(io.read(2).data(lane) >> shift, false.B))
         incoming.arithmetic.source(2)(lane) := destinationOperand
-        val destructiveMultiply = control.readsDestination && inst(31, 26) < 0x2c.U &&
+        val destructiveMultiply = standardArithmetic && control.readsDestination && inst(31, 26) < 0x2c.U &&
             (control.floating || incoming.arithmetic.integerAccumulate)
         when(destructiveMultiply) {
             incoming.arithmetic.source(0)(lane) := destinationOperand
@@ -229,6 +316,22 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     }
     when(arithmetic.io.outputAdvance) { sideband.last := sideband(arithmetic.latency - 2) }
     val output = sideband.last
+    val writeback = arithmetic.io.out.fire && !io.flush
+    if (enableSte) {
+        io.memoryOutput.valid := writeback && output.memoryOutput
+        io.memoryOutput.bits.rob := arithmetic.io.out.bits.tag
+        io.memoryOutput.bits.data := arithmetic.io.out.bits.data
+        io.ppProduce.valid := writeback && output.vectorPp
+        io.ppProduce.bits := io.memoryOutput.bits
+        io.scalarPp.valid := writeback && output.scalarPp
+        io.scalarPp.bits.rob := arithmetic.io.out.bits.tag
+        io.scalarPp.bits.data := arithmetic.io.out.bits.data(0)
+        io.scalarPp.bits.odd := output.scalarPpOdd
+    } else {
+        io.memoryOutput := 0.U.asTypeOf(io.memoryOutput)
+        io.ppProduce := 0.U.asTypeOf(io.ppProduce)
+        io.scalarPp := 0.U.asTypeOf(io.scalarPp)
+    }
     val fmaElements = RegInit(0.U(7.W))
     val combinedFma = fmaElements + Mux(output.fma, PopCount(arithmetic.io.out.bits.active), 0.U)
     val flags = RegInit(0.U(5.W))
@@ -240,6 +343,12 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     io.completion.bits.exception := 0.U.asTypeOf(new BackendException)
     io.completion.bits.robIdx := arithmetic.io.out.bits.tag
     io.completion.bits.scalar := output.scalar
+    if (enableSte) {
+        when(output.streamGpr) {
+            val products = arithmetic.io.out.bits.data
+            io.completion.bits.scalar.bits.data := Mux(output.dot, products.reduceTree(_ + _), products(0))
+        }
+    }
     io.completion.bits.retirement.fmaElements := combinedFma
     io.completion.bits.retirement.configuration := output.configuration
     io.completion.bits.retirement.vl := output.state.vl
@@ -282,14 +391,14 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
             when(isConfiguration) {
                 configurationValid := true.B
                 configurationState := incoming.state
-                configurationUnchanged := VectorConfiguration.unchangedImmediate(inst,state)
+                configurationUnchanged := !streamConfig && VectorConfiguration.unchangedImmediate(inst,state)
                 configurationResult.exception := 0.U.asTypeOf(new BackendException)
                 configurationResult.robIdx := instruction.scalar.robIdx
                 configurationResult.scalar := incoming.scalar
                 configurationResult.retirement.fmaElements := 0.U
-                configurationResult.retirement.configuration := true.B
-                configurationResult.retirement.vl := configuration.io.vl
-                configurationResult.retirement.vtype := configuration.io.vtype
+                configurationResult.retirement.configuration := !streamConfig
+                configurationResult.retirement.vl := incoming.state.vl
+                configurationResult.retirement.vtype := incoming.state.vtype
                 configurationResult.retirement.fflags := 0.U
                 configurationResult.retirement.saturated := false.B
             }.otherwise { collector := incoming }
@@ -310,14 +419,19 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
             prepare := 2.U
             readAddresses(0) := instruction.vector.source(0)(0)
         }.elsewhen(busy && prepare === 1.U && io.scalarAvailable) {
-            registerVtype := io.scalarData
+            secondScalar := io.scalarData
             prepare := 2.U
         }
         when(io.in.fire) {
             instruction := io.in.bits
             scalar := io.scalarData
             busy := true.B
-            prepare := Mux(inputConfiguration && io.in.bits.scalar.inst(31, 25) === "h40".U, 1.U,
+            val needsSecondScalar = inputConfiguration && io.in.bits.scalar.inst(31, 25) === "h40".U
+            val steSecondScalar = if (enableSte) {
+                inputConfiguration && VectorStreamInstruction.formalConfig(io.in.bits.scalar.inst) ||
+                    VectorStreamInstruction.ppOdd(io.in.bits.scalar.inst)
+            } else false.B
+            prepare := Mux(needsSecondScalar || steSecondScalar, 1.U,
                 Mux(io.in.bits.vector.groups.mask, 0.U, 2.U))
             group := 0.U
             groupOH := 1.U
