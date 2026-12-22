@@ -12,6 +12,16 @@ L2 Cache，以及连接外部 AXI4 主接口的 `L2AXI4Bridge`。L1 与 L2 使�
 两种配置使用相同 Cache 模块与 64 B Line。性能配置扩展 DCache 的宽数据请求和响应，
 使向量 Load/Store 复用已有 RAM 端口与 miss 单元；标量访问按字节寻址。
 
+## 架构图
+
+### System 配置
+
+![System 配置存储系统架构](figures/system/06_memory.svg)
+
+### Performance 配置
+
+![Performance 配置存储系统架构](figures/performance/06_memory.svg)
+
 ## L1 Cache
 
 ICache 和 DCache 默认均为 2 路、16 set、64 B line，总容量各 2 KiB。ICache 提供四条指令的

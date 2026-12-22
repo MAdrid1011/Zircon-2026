@@ -7,6 +7,16 @@ Store Buffer 由 `Commit` 持有，通过专用接口连接。
 性能配置复用这些标量执行资源，并增加独立的向量计算队列、访存队列和 SIMD8 执行通路。
 原子单元和 DTLB 在该配置下不例化，AGU 结果作为物理地址访问 DCache。
 
+## 架构图
+
+### System 配置
+
+![System 配置后端架构](figures/system/04_backend.svg)
+
+### Performance 配置
+
+![Performance 配置后端架构](figures/performance/04_backend.svg)
+
 ## 发射队列
 
 两条整数/分支队列各 6 项，`MixArith` 队列 6 项，LS0 Load 队列 5 项，LS1 地址队列 6 项，

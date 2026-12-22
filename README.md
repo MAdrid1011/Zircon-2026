@@ -29,64 +29,9 @@ FP32 数组计算。性能配置支持 Zve32f、VLEN=256 和八个 32 bit lane�
 
 ## 架构概览
 
-```mermaid
-flowchart LR
-    subgraph FE[前端 · 四指令取指]
-        PF["PF<br/>下一取指地址"] --> IF1["IF1<br/>早期预测与 ICache 请求"]
-        IF1 --> IF2["IF2<br/>ICache/BTB 响应"]
-        IF2 --> PD["PD<br/>预译码与修正"]
-        PD --> FQ["取指队列<br/>8 项"]
-    end
+![Zircon-2026 System 配置整核架构](docs/figures/system/01_overview.svg)
 
-    subgraph ME[中端 · 三宽]
-        DR["译码与重命名"]
-        RND["重命名至派发寄存器"]
-        DISP["就绪表与派发"]
-        DR --> RND --> DISP
-    end
-
-    subgraph BE[后端 · 发射与执行]
-        IQ["六个发射队列"]
-        ARRF["Arith0/1 RF"] --> AREX["Arith0/1 EX"] --> ARWB["Arith0/1 WB"]
-        MIXRF["MixArith RF"] --> M1["EX1"] --> M2["EX2"] --> M3["EX3"] --> M4["EX4"] --> MIXWB["MixArith WB"]
-        LSRF["LS0/LS1 RF + AGU"] --> D1["D1<br/>SQ/SB 前递"] --> D2["D2<br/>DCache 选择"] --> LSWB["访存写回"]
-        STD["存储数据读取"]
-        IQ --> ARRF
-        IQ --> MIXRF
-        IQ --> LSRF
-        IQ --> STD
-    end
-
-    subgraph CMT[提交 · 三宽]
-        ROB["ROB / 提交"]
-        FTQ["FTQ"]
-        SQ["存储队列"]
-        SB["存储缓冲"]
-        CSR["CSR / 陷入"]
-        ROB --> CSR
-        SQ --> SB
-    end
-
-    DCache["L1 DCache<br/>三级流水"]
-    L2["L2 Cache<br/>8 KiB"]
-    PTW["共享 Sv32 PTW"]
-    AXI[("AXI4 存储接口<br/>64 位数据")]
-
-    FQ --> DR
-    ARWB --> ROB
-    MIXWB --> ROB
-    LSWB --> ROB
-    STD --> SQ
-    DISP --> IQ
-    D2 --> DCache
-    DCache --> L2
-    IF2 -. ICache 缺失 .-> L2
-    PTW --> L2
-    L2 --> AXI
-    ROB -. 恢复与清空 .-> PF
-    ROB -. 恢复与清空 .-> FQ
-    FTQ -. 预测器训练 .-> PF
-```
+> 完整模块结构图（含可编辑 `.drawio` 源文件）位于 `docs/figures/system/` 与 `docs/figures/performance/`。
 
 ### 默认系统配置
 
@@ -125,6 +70,8 @@ flowchart LR
   请求分别复用 L2 的指令侧与数据侧通道。
 
 ### SIMD8 性能配置
+
+![Zircon-2026 Performance SIMD8 配置整核架构](docs/figures/performance/01_overview.svg)
 
 | 项目 | 配置 |
 | --- | --- |
@@ -260,7 +207,8 @@ Zircon-2026/
 │   ├── Memory/           # TLB、PTW、L2、AXI Bridge
 │   └── Config/           # 参数与跨模块接口
 ├── src/test/scala/       # 当前模块与子系统验证
-├── docs/                 # 当前架构文档
+├── docs/                 # 当前架构文档与模块结构图
+│   └── figures/          # System 与 Performance 两套结构图（SVG / draw.io）
 ├── RV-Software/          # 裸机程序与基准测试子模块
 └── ZirconSim/            # Verilator + Spike 仿真子模块
 ```
