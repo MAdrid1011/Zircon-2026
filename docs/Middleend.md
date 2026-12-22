@@ -3,6 +3,16 @@
 `Middleend` 连接 Fetch Queue 与后端发射队列，负责单周期最多三条指令的选择、译码、整数与
 浮点寄存器重命名、源操作数就绪查询、ROB/SQ/FTQ 资源分配和派发。
 
+## 架构图
+
+### System 配置
+
+![System 配置中端架构](figures/system/03_middleend.svg)
+
+### Performance 配置
+
+![Performance 配置中端架构](figures/performance/03_middleend.svg)
+
 ## 输入保持与译码
 
 Fetch Queue 以压缩后的指令条目保存取指结果，并向中端提供全局最老的三条指令；同一组输出

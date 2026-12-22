@@ -3,6 +3,16 @@
 `Frontend` 负责下一取指地址选择、分支预测、指令缓存访问、预译码和 Fetch Queue 入队。
 默认每个取指块包含四条 32 位指令，复位地址为 `0x80000000`。
 
+## 架构图
+
+### System 配置
+
+![System 配置前端架构](figures/system/02_frontend.svg)
+
+### Performance 配置
+
+![Performance 配置前端架构](figures/performance/02_frontend.svg)
+
 ## 流水
 
 前端使用 PF、IF1、IF2 和 PD 四个逻辑阶段。PF 的 `NPC` 在顺序地址、预测地址、预译码修正

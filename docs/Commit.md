@@ -7,6 +7,16 @@ Store 排空和系统维护控制。
 性能配置沿用同一个 ROB、FTQ、SQ 和 Store Buffer，并加入向量完成、宽 Store 缓冲和
 `PerformanceCSR`。所有标量与向量指令通过同一 ROB 按程序顺序退休。
 
+## 架构图
+
+### System 配置
+
+![System 配置提交与恢复架构](figures/system/05_commit.svg)
+
+### Performance 配置
+
+![Performance 配置提交与恢复架构](figures/performance/05_commit.svg)
+
 ## ROB 与退休
 
 ROB 默认 36 项。派发时，ROB 与 SQ 共同返回可接受的有序前缀及分配编号。后端的两条 Arith、

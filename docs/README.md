@@ -20,6 +20,13 @@
 - [提交与恢复](Commit.md)：ROB、FTQ、SQ、Store Buffer、CSR 与异常恢复
 - [存储系统](Memory.md)：L1、L2、TLB、PTW、PMA、非缓存写合并与 RAM 后端
 
+## 架构结构图
+
+两套静态配置（`system` 与 `performance`）各自提供六张完整微架构图（整核、前端、中端、后端、提交、存储系统），均已嵌入对应模块文档中，并保留可编辑的 draw.io 多页工作簿：
+
+- **System 配置**：[`figures/system/`](figures/system/)（多页合集：[`Zircon-2026-System.drawio`](figures/system/Zircon-2026-System.drawio)）
+- **Performance 配置**：[`figures/performance/`](figures/performance/)（多页合集：[`Zircon-2026-Performance.drawio`](figures/performance/Zircon-2026-Performance.drawio)）
+
 ## 复现与验证
 
 - [Linux 启动与复现](Linux-Bringup.md)：软件镜像、PGO 仿真、Spike 差分、检查点与交互终端

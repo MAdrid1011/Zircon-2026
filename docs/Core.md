@@ -15,22 +15,13 @@
 向量重命名和寄存器堆分别复用参数化的 `Rename` 与 `Regfile`，完整设计见
 [SIMD8 性能核心](PerformanceCore.md)。
 
-```mermaid
-flowchart LR
-    F[Frontend] --> M[Middleend]
-    M --> B[Backend]
-    M --> C[Commit]
-    B --> C
-    C --> F
-    C --> M
-    C --> B
-    F --> L2[L2Cache]
-    B --> L2
-    F --> PTW[PageTableWalker]
-    B --> PTW
-    PTW --> L2
-    L2 --> AXI[L2AXI4Bridge]
-```
+### System 配置整核架构
+
+![System 配置整核架构](figures/system/01_overview.svg)
+
+### Performance 配置整核架构
+
+![Performance 配置整核架构](figures/performance/01_overview.svg)
 
 ## 外部接口
 

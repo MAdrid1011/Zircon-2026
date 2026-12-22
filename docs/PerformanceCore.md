@@ -22,7 +22,11 @@ Zircon-2026 在同一套源码中提供系统核心与裸机性能核心。配�
 浮点与向量状态始终可用，计时通过 `cycle/time/instret` 及其高半字读取，
 `time` 的时基为核心时钟。
 
+![Performance 配置整核架构](figures/performance/01_overview.svg)
+
 ## 向量重命名与执行
+
+![Performance 配置后端与 SIMD8 执行通路](figures/performance/04_backend.svg)
 
 向量后端独立于标量执行资源，使标量控制流、向量计算和访存能够重叠。
 32 个架构向量寄存器映射到 64 个物理寄存器；PRF 按 8 个 32 位 lane 分 bank，
@@ -110,6 +114,8 @@ fault-only-first Load 在合法地址运行契约下完成全部有效元素；�
 八路整数 ALU 在操作数入口寄存译码控制和加减预处理结果，后续运算与乘法通路保持相同的完成延迟。
 
 ## 向量访存与总线
+
+![Performance 配置存储系统与向量访存通路](figures/performance/06_memory.svg)
 
 DCache 命中通路每拍处理一个 256 bit 向量访问，与标量访问仲裁并复用 RAM 端口。
 连续访问按 Cache Line 拆分，起始地址可按元素对齐而不按 32 B 对齐。
