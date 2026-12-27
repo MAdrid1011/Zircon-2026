@@ -47,3 +47,17 @@ ICache 失效。
 性能配置保留分支恢复与基础 `FENCE`。向量指令携带配置快照，完成后在 ROB 按序退休，
 退休更新向量映射、配置和运算标志。`PerformanceCSR` 提供浮点、向量和非特权计数器状态；
 `time` 与 `cycle` 使用核心时钟作为时基。
+
+## 默认参数配置
+
+| 参数 | `system` 默认值 | `performance` 默认值 |
+| --- | --- | --- |
+| 取指宽度 | 4 条/拍（16 B/拍） | 4 条/拍（16 B/拍） |
+| 译码 / 重命名 / 派发 / 退休宽度 | 3 条/拍 | 3 条/拍 |
+| 标量执行发射宽度（峰值） | 6 路（2×Arith + Mix + LS0 + LS1 + StData） | 5 路（1×Arith + Mix + LS0 + LS1 + StData） |
+| 向量宽度与算力 | 无 | VLEN=256 / ELEN=32 / 8 lane（16 FLOP/拍） |
+| ROB / Store Queue / Store Buffer | 36 项 / 12 项 / 4 项 | 36 项 / 12 项 / 4 项 |
+| 物理寄存器堆（INT / FP / VEC） | 64 / 64 / 无（512 B） | 64 / 64 / 64（2.5 KiB） |
+| L1 ICache / L1 DCache / L2 Cache | 4 KiB / 2 KiB / 8 KiB（共 14 KiB） | 8 KiB / 16 KiB / 无（共 24 KiB） |
+| ITLB / DTLB | 各 16 + 4 项 | 无 |
+| 外部总线宽度 | 64-bit AXI4 | 256-bit AXI4 + 256-bit 原生 SRAM |

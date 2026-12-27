@@ -70,3 +70,16 @@ CSR 保存 M/S 特权状态、异常向量、`satp`、浮点状态和计数器�
 `vset*` 的执行结果供后续 Rename 使用，退休更新已提交配置；恢复时，Rename 从已提交状态
 恢复向量配置与映射。FP 异常标志和整数饱和标志随指令退休汇总，已退休向量指令清除 `vstart`。
 基础 `FENCE` 等待标量与宽 Store 缓冲以及存储系统排空。
+
+## 默认参数配置
+
+| 参数 | `system` 默认值 | `performance` 默认值 |
+| --- | --- | --- |
+| 退休宽度 | 3 条/拍 | 3 条/拍 |
+| ROB | 36 项 | 36 项 |
+| 完成写回端口 | 7 路 | 8 路 |
+| FTQ | 16 项 | 16 项 |
+| Store Queue（SQ） | 12 项 | 12 项 |
+| Store Buffer（SB） | 4 项 | 4 项 |
+| VectorCommitQueue | 无 | 16 项 |
+| VectorStoreBuffer 元素地址表 | 无 | 256 × 32 bit（1 KiB） |

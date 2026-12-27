@@ -53,3 +53,18 @@ ICache 为 2 路、16 set、64 B line，总容量 2 KiB。虚拟地址在 IF1 �
 寄存器编号和直接分支位移由保存的指令位在出口直接还原，间接跳转目标取自 packet 的预测下一 PC。
 性能配置在同一预译码器中完成向量指令的标量操作数分类，FQ 保存这些有效位和寄存器类型；
 Rename 直接使用队列输出，不重复执行操作数分类。
+
+## 默认参数配置
+
+| 参数 | `system` 默认值 | `performance` 默认值 |
+| --- | --- | --- |
+| 取指宽度 | 4 条/拍（16 B/拍） | 4 条/拍（16 B/拍） |
+| Fast BTB | 32 sets × 1 way（32 项） | 16 sets × 1 way（16 项） |
+| Main BTB | 64 sets × 2 ways（128 项） | 16 sets × 2 ways（32 项） |
+| PHT | 256 sets × 4 ranks × 2 bit（256 B） | 64 sets × 4 ranks × 2 bit（64 B） |
+| TAGE | 6 表 × 256 sets（1,536 项） | 3 表 × 64 sets（192 项） |
+| RAS | 16 项 | 8 项 |
+| Fetch Queue（FQ） | 8 块 × 4 条（32 条） | 8 块 × 4 条（32 条） |
+| FTQ | 16 项 | 16 项 |
+| L1 ICache | 32 sets × 2 ways × 64 B（4 KiB） | 64 sets × 2 ways × 64 B（8 KiB） |
+| ITLB | 4 sets × 4 ways + 4 大页（20 项） | 无 |

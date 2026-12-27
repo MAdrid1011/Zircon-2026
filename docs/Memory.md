@@ -164,3 +164,17 @@ SRAM 统一绑定到 BSG Fakeram：原生 `1RW` 数组直接
 同步读口：读使能在上升沿采样，停读时输出保持，数据无复位。同字读写的读结果未定义；
 当前调用端保证读写不重叠。工艺集成只替换该叶模块，保留端口、深宽与上述契约，
 无需让业务逻辑依赖工艺宏名。
+
+## 默认参数配置
+
+| 参数 | `system` 默认值 | `performance` 默认值 |
+| --- | --- | --- |
+| Cache Line 大小 | 64 B | 64 B |
+| L1 ICache | 32 sets × 2 ways × 64 B（4 KiB） | 64 sets × 2 ways × 64 B（8 KiB） |
+| L1 DCache | 16 sets × 2 ways × 64 B（2 KiB，2 端口） | 128 sets × 2 ways × 64 B（16 KiB，2 端口） |
+| L2 Cache | 32 sets × 4 ways × 64 B（8 KiB） | 无（`L2Bypass` 直通） |
+| ITLB | 4 sets × 4 ways + 4 大页（20 项，1 查询口） | 无 |
+| DTLB | 4 sets × 4 ways + 4 大页（20 项，3 查询口） | 无 |
+| WriteCombineQueue | 8 × 64 bit（64 B） | 8 × 64 bit（64 B） |
+| 外部 AXI4 数据宽度 | 64 bit | 256 bit |
+| 原生 SRAM 直通口宽度 | 无 | 256 bit |
