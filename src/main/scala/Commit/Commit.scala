@@ -75,7 +75,7 @@ class Commit(
     val fp: FrontendParams = FrontendParams(),
     val bp: BackendParams = BackendParams(),
     val issue: IssueParams = IssueParams(),
-    val load: LoadPipelineParams = LoadPipelineParams(numIntPhys = 64, numFpPhys = 40),
+    val load: LoadPipelineParams = LoadPipelineParams(numIntPhys = 64, numFpPhys = 64),
     val cp: CommitParams = CommitParams(),
     val simulationDebug: Boolean = false,
     val privileged: Boolean = true,
@@ -119,7 +119,9 @@ class Commit(
             packetStarts === count.U && ftq.io.used <= (fp.ftqDepth - count).U
         }).asUInt.orR
     })
-    io.middleend.resourcePrefix := rob.io.availablePrefix & sq.io.availablePrefix & ftqAvailable.asUInt
+    val vcqHasSpace = WireDefault(true.B)
+    val vcqResourceMask = Mux(vcqHasSpace, ~0.U(issue.dispatchWidth.W), 0.U(issue.dispatchWidth.W))
+    io.middleend.resourcePrefix := rob.io.availablePrefix & sq.io.availablePrefix & ftqAvailable.asUInt & vcqResourceMask
     for (lane <- 0 until issue.dispatchWidth) {
         io.middleend.allocation(lane).robIdx := rob.io.allocation(lane)
         io.middleend.allocation(lane).sqTail := sq.io.allocation(lane).tail
@@ -226,10 +228,16 @@ class Commit(
         val stageValid = stagedVectorCompletionValid.get
         val acceptedResult = Wire(new CommitVectorResult)
         acceptedResult.configuration := vector.completion.bits.retirement.configuration
-        acceptedResult.vl := vector.completion.bits.retirement.vl
-        acceptedResult.vtype := vector.completion.bits.retirement.vtype
+        acceptedResult.vl := vector.completion.bits.retirement.vl(8, 0)
+        acceptedResult.vtypeVill := vector.completion.bits.retirement.vtype(31)
+        acceptedResult.vtypeLow := vector.completion.bits.retirement.vtype(7, 0)
         acceptedResult.fflags := vector.completion.bits.retirement.fflags
         acceptedResult.saturated := vector.completion.bits.retirement.saturated
+        when(vector.completion.fire && vector.completion.bits.retirement.configuration) {
+            assert(vector.completion.bits.retirement.vl <= 256.U &&
+                vector.completion.bits.retirement.vtype(30, 8) === 0.U,
+                "CommitVectorResult compact encoding violated")
+        }
         when(delayedBackendRecovery) {
             stageValid := false.B
         }.otherwise {
@@ -353,6 +361,13 @@ class Commit(
     val headSystemOp = rob.io.head(0).bits.systemOp
     val fence = headSystem && headSystemOp === SystemOp.FENCE.U
     val fenceI = headSystem && headSystemOp === SystemOp.FENCE_I.U
+    // Wait in M-mode for locally enabled interrupts (Dandelion host runtime);
+    // in S/U-mode retire WFI as a hint when mstatus.TW=0 (Linux idle / ZirconSim
+    // differential compatibility) or trap Illegal Instruction when mstatus.TW=1.
+    val wfi = if (privileged) headSystem && headSystemOp === SystemOp.WFI.U && privilege === 3.U else false.B
+    // WFI wakes on a locally enabled interrupt, independently of mstatus.MIE.
+    // Keep the current foreground context and retire without a recovery flush.
+    val wfiWake = (csr.io.state.mip & csr.io.state.mie).orR
     val sfence = if (privileged) headSystem && headSystemOp === SystemOp.SFENCE_VMA.U else false.B
     val committedStoresDrained = sq.io.committedEmpty && sb.io.empty
     val memoryDrained = committedStoresDrained && io.memoryIdle
@@ -394,7 +409,7 @@ class Commit(
     val systemReadyNow = Mux(
         cacheMaintenance,
         maintenanceStarted && io.maintenance.done,
-        Mux(fence, memoryDrained, true.B),
+        Mux(fence, memoryDrained, !wfi || wfiWake),
     )
     val systemReadyValid = RegInit(false.B)
     val systemReadyRobIdx = Reg(UInt(bp.robWidth.W))
@@ -434,13 +449,16 @@ class Commit(
     for (lane <- 0 until cp.width) {
         val entry = rob.io.head(lane).bits
         val commitSystem = entry.isSystem &&
-            (entry.systemOp <= SystemOp.FENCE_I.U || entry.systemOp >= SystemOp.ECALL.U)
+            (entry.systemOp <= SystemOp.FENCE_I.U || entry.systemOp >= SystemOp.ECALL.U) &&
+            entry.systemOp =/= SystemOp.WFI.U
         val ecall = entry.isSystem && entry.systemOp === SystemOp.ECALL.U
         val ebreak = entry.isSystem && entry.systemOp === SystemOp.EBREAK.U
         val mretIllegal = entry.isSystem && entry.systemOp === SystemOp.MRET.U && privilege =/= 3.U
         val sretIllegal = entry.isSystem && entry.systemOp === SystemOp.SRET.U &&
             !(privilege === 3.U || (privilege === 1.U && !csr.io.state.mstatus(22)))
-        val systemException = if (privileged) ecall || ebreak || mretIllegal || sretIllegal else false.B
+        val wfiIllegal = entry.isSystem && entry.systemOp === SystemOp.WFI.U &&
+            privilege =/= 3.U && csr.io.state.mstatus(21)
+        val systemException = if (privileged) ecall || ebreak || mretIllegal || sretIllegal || wfiIllegal else false.B
         val exceptionValid = entry.exception.valid
         val atomic = if (privileged) entry.isAtomic else false.B
         val systemRecovery = if (privileged) commitSystem else entry.isSystem &&
@@ -467,55 +485,42 @@ class Commit(
     val retireFire = VecInit(retire.map(_ && !delayedRecovery && !takeInterrupt))
     rob.io.pop := retireFire.asUInt
     io.vector.foreach { vector =>
-        // ROB occupancy owns table lifetime. One vector per dispatch group
-        // gives each side table one write port without widening scalar payload.
-        val sideTableDepth = 1 << bp.robWidth
-        val destinationWidth = (new VectorDestination).getWidth
+        // Compact 16-entry program-order vector commit queue replacing the
+        // triplicated 64-entry SRAM CommitSideTables (saves 6 SRAM macros/PE).
+        val vcqDepth = 16
+        val vcqPtrBits = log2Ceil(vcqDepth)
         val resultWidth = if (simulationDebug) (new VectorCSRRetirement).getWidth
             else (new CommitVectorResult).getWidth
-        val destinations = Module(new CommitSideTable(sideTableDepth, destinationWidth, cp.width))
-        val results = Module(new CommitSideTable(sideTableDepth, resultWidth, cp.width))
-        destinations.io.write.valid := vector.enqueue.valid
-        destinations.io.write.bits.address := vector.enqueue.bits.scalar.robIdx
-        destinations.io.write.bits.data := vector.enqueue.bits.vector.destination.asUInt
-        results.io.write.valid := vectorCompletionCommitValid
-        results.io.write.bits.address := stagedVectorCompletion.get.robIdx
-        results.io.write.bits.data := stagedVectorCompletion.get.result
+        val vcqValid = RegInit(VecInit.fill(vcqDepth)(false.B))
+        val vcqRobIdx = Reg(Vec(vcqDepth, UInt(bp.robWidth.W)))
+        val vcqDest = Reg(Vec(vcqDepth, new VectorDestination))
+        val vcqResult = Reg(Vec(vcqDepth, UInt(resultWidth.W)))
+        val vcqHead = RegInit(0.U(vcqPtrBits.W))
+        val vcqTail = RegInit(0.U(vcqPtrBits.W))
+        val vcqCount = RegInit(0.U((vcqPtrBits + 1).W))
+        vcqHasSpace := !vcqCount(vcqPtrBits)
 
-        // The SRAMs sample the head window selected for the state after this
-        // edge. Three current heads and three constant lookaheads cover every
-        // possible zero-to-three-entry retirement prefix.
-        val banks = math.max(issue.dispatchWidth, cp.width)
-        require(banks == cp.width)
-        def advanceAddress(address: UInt, amount: Int): UInt = {
-            require(amount > 0 && amount <= banks)
-            val rows = cp.robEntries / banks
-            val bankWidth = log2Ceil(banks)
-            val rowWidth = log2Ceil(rows)
-            val bank = address(bankWidth - 1, 0)
-            val row = address(bankWidth + rowWidth - 1, bankWidth)
-            val advanced = (0 until banks).map { currentBank =>
-                val total = currentBank + amount
-                val rowAdvance = total / banks
-                val nextBank = total % banks
-                val rowSum = row +& rowAdvance.U
-                val nextRow = if (rowAdvance == 0) row else
-                    Mux(rowSum >= rows.U, rowSum - rows.U, rowSum)(rowWidth - 1, 0)
-                (bank === currentBank.U) -> Cat(nextRow, nextBank.U(bankWidth.W)).pad(bp.robWidth)
-            }
-            Mux1H(advanced)
-        }
-        val addressWindow = rob.io.head.map(_.bits.robIdx) ++
-            (1 to cp.width).map(advanceAddress(rob.io.head.last.bits.robIdx, _))
-        val popClass = FIFOUtil.prefixClasses(retireFire)
-        for (lane <- 0 until cp.width) {
-            val afterPop = Mux1H(popClass.zip(addressWindow.slice(lane, lane + cp.width + 1)))
-            val resetAddress = lane.U(bp.robWidth.W)
-            destinations.io.readAddress(lane) := Mux(delayedRecovery, resetAddress, afterPop)
-            results.io.readAddress(lane) := Mux(delayedRecovery, resetAddress, afterPop)
-        }
         val vectorRetire = VecInit((0 until cp.width).map(lane =>
             retireFire(lane) && rob.io.head(lane).bits.isVector))
+        val retireCount = PopCount(vectorRetire)
+
+        // Pre-index the three oldest FIFO entries from the registered head pointer.
+        val h0 = vcqHead
+        val h1 = vcqHead + 1.U
+        val h2 = vcqHead + 2.U
+        val winDest = VecInit(Seq(vcqDest(h0), vcqDest(h1), vcqDest(h2)))
+        val winRes = VecInit(Seq(vcqResult(h0), vcqResult(h1), vcqResult(h2)))
+        val winRob = VecInit(Seq(vcqRobIdx(h0), vcqRobIdx(h1), vcqRobIdx(h2)))
+        val winVld = VecInit(Seq(vcqValid(h0), vcqValid(h1), vcqValid(h2)))
+
+        val laneRank = (0 until cp.width).map {
+            case 0 => 0.U(2.W)
+            case 1 => Cat(0.U(1.W), vectorRetire(0))
+            case lane => PopCount(vectorRetire.take(lane))
+        }
+        val headDestinations = VecInit((0 until cp.width).map { lane =>
+            winDest(laneRank(lane))
+        })
         def decodeResult(data: UInt): VectorCSRRetirement = {
             val result = WireDefault(0.U.asTypeOf(new VectorCSRRetirement))
             if (simulationDebug) {
@@ -523,14 +528,57 @@ class Commit(
             } else {
                 val stored = data.asTypeOf(new CommitVectorResult)
                 result.configuration := stored.configuration
-                result.vl := stored.vl
-                result.vtype := stored.vtype
+                result.vl := stored.vl.pad(32)
+                result.vtype := Cat(stored.vtypeVill, 0.U(23.W), stored.vtypeLow)
                 result.fflags := stored.fflags
                 result.saturated := stored.saturated
             }
             result
         }
-        val headResults = VecInit(results.io.readData.map(decodeResult))
+        val headResults = VecInit((0 until cp.width).map { lane =>
+            decodeResult(winRes(laneRank(lane)))
+        })
+        for (lane <- 0 until cp.width) {
+            when(vectorRetire(lane)) {
+                assert(winVld(laneRank(lane)) &&
+                    winRob(laneRank(lane)) === rob.io.head(lane).bits.robIdx,
+                    "VectorCommitQueue retirement order mismatch")
+            }
+        }
+
+        // Write completion payload into the matching in-flight VCQ entry.
+        val completeMatch = VecInit((0 until vcqDepth).map { idx =>
+            vcqValid(idx) && vcqRobIdx(idx) === stagedVectorCompletion.get.robIdx
+        })
+        when(vectorCompletionCommitValid) {
+            assert(PopCount(completeMatch) === 1.U, "VectorCommitQueue completion must match one live entry")
+            for (idx <- 0 until vcqDepth) {
+                when(completeMatch(idx)) {
+                    vcqResult(idx) := stagedVectorCompletion.get.result
+                }
+            }
+        }
+
+        when(delayedRecovery) {
+            vcqHead := 0.U
+            vcqTail := 0.U
+            vcqCount := 0.U
+            vcqValid.foreach(_ := false.B)
+        }.otherwise {
+            when(retireCount >= 1.U) { vcqValid(h0) := false.B }
+            when(retireCount >= 2.U) { vcqValid(h1) := false.B }
+            when(retireCount >= 3.U) { vcqValid(h2) := false.B }
+            when(vector.enqueue.valid) {
+                assert(vcqCount < vcqDepth.U, "VectorCommitQueue overflow")
+                vcqValid(vcqTail) := true.B
+                vcqRobIdx(vcqTail) := vector.enqueue.bits.scalar.robIdx
+                vcqDest(vcqTail) := vector.enqueue.bits.vector.destination
+            }
+            vcqHead := vcqHead + retireCount
+            vcqTail := vcqTail + vector.enqueue.valid.asUInt
+            vcqCount := vcqCount + vector.enqueue.valid.asUInt - retireCount
+        }
+
         val configurationRetire = VecInit((0 until cp.width).map(lane =>
             vectorRetire(lane) && headResults(lane).configuration))
         val lastConfiguration = Reverse(PriorityEncoderOH(Reverse(configurationRetire.asUInt)))
@@ -547,7 +595,6 @@ class Commit(
         }.reduce(_ || _)
         vector.state := csr.io.vector.get.state
         val retired = RegInit(VecInit.fill(cp.width)(0.U.asTypeOf(Valid(new VectorDestination))))
-        val headDestinations = VecInit(destinations.io.readData.map(_.asTypeOf(new VectorDestination)))
         for (lane <- 0 until cp.width) {
             retired(lane).valid := vectorRetire(lane) && headDestinations(lane).count.orR
             when(vectorRetire(lane)) { retired(lane).bits := headDestinations(lane) }
@@ -648,17 +695,20 @@ class Commit(
     val selectedEbreak = if (privileged) selectedSystemKind(SystemOp.EBREAK.U) else false.B
     val selectedMret = if (privileged) selectedSystemKind(SystemOp.MRET.U) else false.B
     val selectedSret = if (privileged) selectedSystemKind(SystemOp.SRET.U) else false.B
+    val selectedWfi = if (privileged) selectedSystemKind(SystemOp.WFI.U) else false.B
     val selectedMretIllegal = selectedMret && privilege =/= 3.U
     val selectedSretIllegal = selectedSret &&
         !(privilege === 3.U || (privilege === 1.U && !csr.io.state.mstatus(22)))
-    val selectedSystemException = selectedEcall || selectedEbreak || selectedMretIllegal || selectedSretIllegal
+    val selectedWfiIllegal = selectedWfi && privilege =/= 3.U && csr.io.state.mstatus(21)
+    val selectedSystemException =
+        selectedEcall || selectedEbreak || selectedMretIllegal || selectedSretIllegal || selectedWfiIllegal
     val trapCause = Mux(
         takeInterrupt,
         Cat(1.U(1.W), 0.U(26.W), interruptCause),
         Mux(
             selectedEcall,
             Mux(privilege === 0.U, 8.U, Mux(privilege === 1.U, 9.U, 11.U)),
-            Mux(selectedEbreak, 3.U, Mux(selectedMretIllegal || selectedSretIllegal, 2.U, selectedExceptionCause)),
+            Mux(selectedEbreak, 3.U, Mux(selectedMretIllegal || selectedSretIllegal || selectedWfiIllegal, 2.U, selectedExceptionCause)),
         ),
     )
     val trap = if (privileged) takeInterrupt || selectedExceptionValid || selectedSystemException else false.B
@@ -877,10 +927,13 @@ class Commit(
         val illegalMret = entry.isSystem && entry.systemOp === SystemOp.MRET.U && privilege =/= 3.U
         val illegalSret = entry.isSystem && entry.systemOp === SystemOp.SRET.U &&
             !(privilege === 3.U || (privilege === 1.U && !csr.io.state.mstatus(22)))
+        val illegalWfi = entry.isSystem && entry.systemOp === SystemOp.WFI.U &&
+            privilege =/= 3.U && csr.io.state.mstatus(21)
         // Decode recognizes only these exact xRET encodings.
         Mux(ecall, 0.U, Mux(ebreak, robHeadPc(lane),
             Mux(illegalMret, "h30200073".U,
-                Mux(illegalSret, "h10200073".U, entry.exception.tval))))
+                Mux(illegalSret, "h10200073".U,
+                    Mux(illegalWfi, "h10500073".U, entry.exception.tval)))))
     }
     acceptedTrap.bits.tval := Mux(takeInterrupt, 0.U, Mux1H(recoveryPayloadSelect, candidateTrapTval))
     val acceptedXret = Wire(Valid(Bool()))

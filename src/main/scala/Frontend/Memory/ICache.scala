@@ -20,17 +20,38 @@ class IStage2Signal(p: FrontendParams, c: ICacheParams) extends Bundle {
     val fault = Bool()
 }
 
-class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParams()) extends Module {
+class ICache(
+    p: FrontendParams = FrontendParams(),
+    c: ICacheParams = ICacheParams(),
+    ramBackend: DualPortRamBackend = DualPortRamBackend.Vivado,
+) extends Module {
     val io = IO(new ICacheIO(p, c))
     require(p.fetchWidth * 4 <= c.lineBytes)
+    private val fetchBlocksPerLine = c.lineBytes / (p.fetchWidth * 4)
+    private val fetchBytes = p.fetchWidth * 4
+    private val fetchBits = fetchBytes * 8
+    // Performance compute PEs (directPhysical, no private L2) pack both ways
+    // into one shared 2-port fetch-block array (2 x 512x64W for 8 KiB) instead
+    // of 16 low-density 32x64 macros, reading way 0 on port A and way 1 on port B.
+    private val compactFetchRam = c.directPhysical && c.ways == 2 && fetchBytes == 16 && fetchBlocksPerLine == 4
 
     /* Memory Arrays */
     // Preserve per-way synchronous Tag/Data and small asynchronous Valid/LRU tables.
     val tagTab = VecInit.fill(c.ways)(
         Module(new SinglePortMaskedRam(c.sets, 1, c.tagBits, writeCycleReadUnused = true)).io)
     val vldTab = VecInit.fill(c.ways)(Module(new AsyncRegRam(Bool(), c.sets, 1, 1, Some(false.B))).io)
-    val dataTab = VecInit.fill(c.ways)(
-        Module(new SinglePortMaskedRam(c.sets, 1, c.lineBits, writeCycleReadUnused = true)).io)
+    val dataTab = if (!compactFetchRam) Some(VecInit.fill(c.ways)(
+        Module(new SinglePortMaskedRam(c.sets, 1, c.lineBits, writeCycleReadUnused = true)).io)) else None
+    val compactDataRam = if (compactFetchRam) Some(Seq.fill(2)(
+        Module(new DualPortMaskedRam(
+            depth = c.ways * c.sets * fetchBlocksPerLine,
+            lanes = 8,
+            laneBits = 8,
+            backend = ramBackend,
+            readWritePort = 1,
+            fullWriteOnly = true,
+            writeCycleReadUnused = true,
+        )).io)) else None
     val lruTab = Module(new AsyncRegRam(UInt(2.W), c.sets, 1, 1, Some(1.U(2.W)))).io
 
     def index(addr: UInt): UInt = addr(c.indexBits + c.offsetBits - 1, c.offsetBits)
@@ -48,7 +69,7 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
     }
 
     /* Control and Return Buffers */
-    val fsm = Module(new ICacheFSM)
+    val fsm = Module(new ICacheFSM(refillBeats = if (compactFetchRam) fetchBlocksPerLine else 1))
     val missC1 = RegInit(false.B)
     val rbuf = Reg(UInt(c.lineBits.W))
     val responseWords = Reg(Vec(p.fetchWidth, UInt(32.W)))
@@ -95,7 +116,6 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
     val c1s2 = Reg(new IStage1Signal)
     val c1s2TlbVaddrInverted = Reg(UInt(32.W))
     val c1s2TlbVaddr = ~c1s2TlbVaddrInverted
-    val fetchBlocksPerLine = c.lineBytes / (p.fetchWidth * 4)
     val c1s2FragmentOH = Reg(UInt(fetchBlocksPerLine.W))
     val c1s3 = Reg(new IStage2Signal(p, c))
     def fragmentFromOH(line: UInt): UInt = {
@@ -189,7 +209,15 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
     c1s3In.uncache := translatedUncache
     c1s3In.fault := faultC1s2
     c1s3In.hit := hitC1s2
-    val hitWordsPerWay = dataTab.map(t => fragmentFromOH(t.dataOut))
+    val hitWordsPerWay = if (compactFetchRam) {
+        val ram = compactDataRam.get
+        Seq(
+            Cat(ram(1).douta, ram(0).douta),
+            Cat(ram(1).doutb, ram(0).doutb),
+        )
+    } else {
+        dataTab.get.map(t => fragmentFromOH(t.dataOut))
+    }
     val hitFieldsPerWay = hitWordsPerWay.map { wayWords =>
         VecInit((0 until p.fetchWidth).map { slot =>
             val predecode = Module(new PredecodeFields)
@@ -198,7 +226,7 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
         })
     }
     c1s3In.victimWay := lruTab.rdata(0)
-    c1s3In.victimData := Mux1H(lruTab.rdata(0), dataTab.map(_.dataOut))
+    c1s3In.victimData := (if (compactFetchRam) 0.U(c.lineBits.W) else Mux1H(lruTab.rdata(0), dataTab.get.map(_.dataOut)))
     c1s3In.victimTag := Mux1H(lruTab.rdata(0), tagTab.map(_.dataOut))
     c1s3In.victimValid := Mux1H(lruTab.rdata(0), vldTab.map(_.rdata(0)))
 
@@ -233,7 +261,8 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
 
     // The payload is unobservable without rreq, but a miss retains it even after
     // flush until the lower transaction drains. Keep FSM ready off its wide D enables.
-    val payloadMayOverwrite = !missC1 && (!c1s3.rreq || io.pp.response.fire)
+    val payloadMayOverwrite = (if (compactFetchRam) fsm.io.cc.ready else true.B) &&
+        !missC1 && (!c1s3.rreq || io.pp.response.fire)
     when(payloadMayOverwrite) {
         for (way <- 0 until c.ways) {
             hitWordsSnapshot(way) := hitWordsPerWay(way).asTypeOf(Vec(p.fetchWidth, UInt(32.W)))
@@ -313,28 +342,55 @@ class ICache(p: FrontendParams = FrontendParams(), c: ICacheParams = ICacheParam
         tagTab(way).dataIn := tag(c1s3Paddr)
         tagTab(way).write := fsm.io.cc.tagvWe(way)
         tagTab(way).mask := 1.U
-        dataTab(way).clock := clock
-        dataTab(way).address := wayAddress
-        dataTab(way).writeAddress := index(c1s3Vaddr)
-        dataTab(way).enable := arrayEnable
-        dataTab(way).dataIn := rbuf
-        dataTab(way).write := fsm.io.cc.memWe(way)
-        dataTab(way).mask := 1.U
+        dataTab.foreach { tab =>
+            tab(way).clock := clock
+            tab(way).address := wayAddress
+            tab(way).writeAddress := index(c1s3Vaddr)
+            tab(way).enable := arrayEnable
+            tab(way).dataIn := rbuf
+            tab(way).write := fsm.io.cc.memWe(way)
+            tab(way).mask := 1.U
+        }
         vldTab(way).raddr(0) := index(c1s2.vaddr)
         vldTab(way).wen(0) := invalidateActive || fsm.io.cc.tagvWe(way)
         vldTab(way).waddr(0) := Mux(invalidateActive, invalidateSet, index(c1s3Vaddr))
         vldTab(way).wdata(0) := !invalidateActive
     }
+    compactDataRam.foreach { ram =>
+        def blockIndex(addr: UInt): UInt = addr(c.indexBits + c.offsetBits - 1, p.blockBits)
+        val fetchBlockAddr = Mux1H(fsm.io.cc.addrOH.asBools, Seq(
+            blockIndex(c1s1.vaddr), blockIndex(c1s2.vaddr), blockIndex(c1s3Vaddr),
+        ))
+        val refillWrite = fsm.io.cc.memWe.orR
+        val refillWayBit = fsm.io.cc.memWe(1)
+        val refillAddr = Cat(refillWayBit, index(c1s3Vaddr), fsm.io.cc.refillBeat)
+        val rbufBlocks = rbuf.asTypeOf(Vec(fetchBlocksPerLine, UInt(fetchBits.W)))
+        val refillData = rbufBlocks(fsm.io.cc.refillBeat)
+        for (stripe <- 0 until 2) {
+            ram(stripe).clka := clock
+            ram(stripe).addra := Cat(0.U(1.W), fetchBlockAddr)
+            ram(stripe).ena := arrayEnable && !refillWrite
+            ram(stripe).wea := 0.U
+            ram(stripe).writeAllA := false.B
+            ram(stripe).dina := 0.U
+            ram(stripe).addrb := Mux(refillWrite, refillAddr, Cat(1.U(1.W), fetchBlockAddr))
+            ram(stripe).writeAddress := refillAddr
+            ram(stripe).enb := arrayEnable
+            ram(stripe).web := 0.U
+            ram(stripe).writeAllB := refillWrite
+            ram(stripe).dinb := refillData(stripe * 64 + 63, stripe * 64)
+        }
+    }
 
     /* Lower Request and Return Buffers */
     io.l2.request.valid := fsm.io.l2.rreq
     io.l2.request.bits.uncache := c1s3.uncache
-    io.l2.request.bits.victimValid := !c1s3.uncache && c1s3.victimValid
+    io.l2.request.bits.victimValid := (if (compactFetchRam) false.B else !c1s3.uncache && c1s3.victimValid)
     io.l2.request.bits.victimLine := Cat(
         c1s3.victimTag,
         index(c1s3Paddr),
     )
-    io.l2.request.bits.victimData := c1s3.victimData
+    io.l2.request.bits.victimData := (if (compactFetchRam) 0.U(c.lineBits.W) else c1s3.victimData)
     io.l2.request.bits.paddr := Mux(
         c1s3.uncache,
         Cat(c1s3Paddr(33, p.blockBits), 0.U(p.blockBits.W)) | (readSlot << 2),

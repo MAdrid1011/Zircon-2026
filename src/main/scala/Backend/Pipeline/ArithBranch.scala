@@ -19,9 +19,22 @@ class ArithBranchIO extends Bundle {
 }
 
 /** Fixed-latency RF/EX/WB pipe for integer ALU and control-flow instructions. */
-class ArithBranch extends Module {
+class ArithBranch(val disabled: Boolean = false) extends Module {
+    override def desiredName: String = if (disabled) "ArithBranchDisabled" else "ArithBranch"
     val io = IO(new ArithBranchIO)
 
+    if (disabled) {
+        io.prefetch := 0.U.asTypeOf(chiselTypeOf(io.prefetch))
+        io.iq.ready := true.B
+        io.rf.read.foreach(_.addr := 0.U)
+        io.rf.write := 0.U.asTypeOf(chiselTypeOf(io.rf.write))
+        io.cmt.rob := 0.U.asTypeOf(chiselTypeOf(io.cmt.rob))
+        io.cmt.branch := 0.U.asTypeOf(chiselTypeOf(io.cmt.branch))
+        io.bypass.consumer.query := 0.U.asTypeOf(chiselTypeOf(io.bypass.consumer.query))
+        io.bypass.consumer.advance := false.B
+        io.bypass.producer := 0.U.asTypeOf(chiselTypeOf(io.bypass.producer))
+        io.wakeup := 0.U.asTypeOf(chiselTypeOf(io.wakeup))
+    } else {
     val alu = Module(new ALU)
     val branch = Module(new Branch)
 
@@ -222,5 +235,5 @@ class ArithBranch extends Module {
             "ArithBranch cannot complete while a Load prediction is unresolved",
         )
     }
-
+    }
 }

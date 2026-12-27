@@ -22,6 +22,7 @@ class ALUSpec extends AnyFreeSpec with ChiselSim {
                     case 0x06 => a | b
                     case 0x07 => a & b
                     case 0x08 => a - b
+                    case 0x09 => if (a == 0) BigInt(32) else BigInt(a.bigInteger.getLowestSetBit)
                     case 0x0d => signed(a) >> shift
                     case _ => a + 4 // Includes JAL/JALR; src1 is the PC supplied by the caller.
                 }

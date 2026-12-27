@@ -5,7 +5,7 @@ import chisel3.util.log2Ceil
 /** Width-defining parameters shared by all backend pipelines. */
 case class BackendParams(
     numIntPhys: Int = 64,
-    numFpPhys: Int = 40,
+    numFpPhys: Int = 64,
     robWidth: Int = 6,
     sqWidth: Int = 5,
     specWidth: Int = 4,

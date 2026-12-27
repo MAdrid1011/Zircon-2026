@@ -29,7 +29,7 @@ class VectorArithmeticResponse(tagWidth: Int) extends Bundle {
   * Operand collection and destination merging belong to the vector backend.
   */
 class VectorArithmetic(val tagWidth: Int = 16, val shareSerialMultiply: Boolean = false) extends Module {
-    private val productLatency = 5
+    private val productLatency = 4
     val latency = productLatency + 1
     require(tagWidth > 0)
     val io = IO(new Bundle {
@@ -44,7 +44,7 @@ class VectorArithmetic(val tagWidth: Int = 16, val shareSerialMultiply: Boolean 
     // accepted tasks through its valid pipeline keeps ALU and MUL stalls equal.
     val packedTagWidth = tagWidth + 12
     val products = Seq.fill(8)(Module(new MulBooth2Wallce(packedTagWidth,
-        splitFpFinish = true, blockWidth = 4, holdInvalidData = true)))
+        splitFpFinish = false, blockWidth = 4, holdInvalidData = true)))
     val serialActive = io.serialActive.getOrElse(false.B)
     // Serial ownership begins only after the compute completion drains and
     // remains asserted through the serial instruction's completion handshake.

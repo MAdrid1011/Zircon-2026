@@ -24,7 +24,7 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
             dut.io.serialActive.get.poke(false)
             val rng = new Random(20261013)
             val oracle = samples
-            var pipe = Vector.fill[Option[Task]](6)(None)
+            var pipe = Vector.fill[Option[Task]](5)(None)
             var cycle = 0
             var accepted = 0
             var completed = 0
@@ -42,7 +42,7 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
                     req.source(0)(lane).poke(sample.a); req.source(1)(lane).poke(sample.b); req.source(2)(lane).poke(sample.c)
                 }
                 val outputAdvance = pipe.last.isEmpty || ready
-                val advance = pipe(4).isEmpty || outputAdvance
+                val advance = pipe(3).isEmpty || outputAdvance
                 dut.io.in.ready.expect(advance && !flush)
                 dut.io.out.valid.expect(pipe.last.nonEmpty && !flush)
                 if (!flush) pipe.last.foreach { expected =>
@@ -55,10 +55,10 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
                     dut.io.out.bits.fflags.expect(flags)
                     if (ready) completed += 1
                 }
-                if (flush) pipe = Vector.fill(6)(None)
+                if (flush) pipe = Vector.fill(5)(None)
                 else {
-                    val productPipe = if (advance) input +: pipe.take(4) else pipe.take(5)
-                    pipe = productPipe :+ (if (outputAdvance) pipe(4) else pipe(5))
+                    val productPipe = if (advance) input +: pipe.take(3) else pipe.take(4)
+                    pipe = productPipe :+ (if (outputAdvance) pipe(3) else pipe(4))
                     if (advance && input.nonEmpty) accepted += 1
                 }
                 dut.clock.step(); cycle += 1
@@ -66,7 +66,7 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
             val fma = oracle.filter(s => s.op == 7 && s.rm == 0)
             for (tag <- 0 until 128)
                 tick(Some(Task(Seq.fill(8)(fma(tag % fma.size)), 255, tag)))
-            for (_ <- 0 until 6) tick(None)
+            for (_ <- 0 until 5) tick(None)
             assert(accepted == 128 && completed == 128, "Eight independent FMA results must complete every cycle")
             val logicSource = scala.io.Source.fromResource("fp-units-softfloat.txt")
             val logicOracle = try logicSource.getLines().filter(line => line.nonEmpty && !line.startsWith("#"))
@@ -128,7 +128,7 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
                 tick(Some(task))
                 if (tag % 47 == 17) tick(None, flush = true)
             }
-            for (_ <- 0 until 6) tick(None)
+            for (_ <- 0 until 5) tick(None)
             tick(None, flush = true)
             dut.io.flush.poke(false)
             // The serial client owns lane zero across issue, stalled response
@@ -167,7 +167,7 @@ class VectorArithmeticSpec extends AnyFreeSpec with ChiselSim {
             for (_ <- 0 until 6) { serial.out.valid.expect(false); dut.clock.step() }
             dut.io.serialActive.get.poke(false)
             tick(Some(Task(Seq.fill(8)(fma.head), 255, 60000)))
-            for (_ <- 0 until 6) tick(None)
+            for (_ <- 0 until 5) tick(None)
             info(s"$cycle cycles; eight-lane SoftFloat/BigInt, 128 consecutive FMA tasks, stall and flush coverage")
         }
     }

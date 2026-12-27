@@ -115,7 +115,8 @@ class ReadyBoard(
             ready(row) := Mux(io.flush, true.B,
                 (ready(row) && !failed && !allocated(row) && !wake) || wakeReady)
             spec(row) := Mux(io.flush, 0.U,
-                Mux(wake, wakeMask, Mux(allocated(row), 0.U, spec(row))) &
+                Mux(wake, Mux(wakeReady, wakeMask, 0.U),
+                    Mux(allocated(row) || failed, 0.U, spec(row))) &
                     ~io.speculation.resolvedMask)
         }
         if (dualMemory) {
@@ -149,7 +150,8 @@ class ReadyBoard(
             !query.valid(source) || !pendingAllocation && storedReady &&
                 !(storedMask & io.speculation.failedMask).orR
         io.state(lane).specMask(source) := Mux(
-            query.valid(source) && !pendingAllocation,
+            query.valid(source) && !pendingAllocation &&
+                !(storedMask & io.speculation.failedMask).orR,
             storedMask & ~io.speculation.resolvedMask,
             0.U,
         )

@@ -52,7 +52,7 @@ object DecoderReference {
                 }
             }.toVector
         finally source.close()
-    }
+    } ++ Seq(Encoding("CTZ", BigInt("fff0707f",16), BigInt("60101013",16)))
 
     /* Literal Micro-operation Expectations */
     private val intReg = Seq(
@@ -68,6 +68,7 @@ object DecoderReference {
         "AND" -> 7
     )
         .map { case (name, op) => name -> Control(1, op, Seq(false, false), Some(false)) }
+    private val unary = Seq("CTZ" -> Control(1,9,Seq(false),Some(false)))
     private val intImm = Seq(
         "ADDI" -> 0,
         "SLTI" -> 2,
@@ -162,7 +163,7 @@ object DecoderReference {
             )
         }
     val controls: Map[String, Control] =
-        (intReg ++ intImm ++ branch ++ load ++ store ++ multiply ++ divide ++
+        (intReg ++ unary ++ intImm ++ branch ++ load ++ store ++ multiply ++ divide ++
             fpMultiply ++ fpBinary ++ atomic ++ csr ++
             Seq(
                 "LUI" -> Control(1, 0, dest = Some(false), immediate = "u", src1 = 2, src2Imm = true),

@@ -14,6 +14,7 @@ object EXEOp {
     val AND = 0x7.U(5.W)
     val SUB = 0x8.U(5.W)
     val SRA = 0xd.U(5.W)
+    val CTZ = 0x9.U(5.W)
 
     // branch
     val BEQ = 0x18.U(5.W)

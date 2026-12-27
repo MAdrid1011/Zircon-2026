@@ -34,11 +34,12 @@ class ZirconCore(
 
     withModulePrefix(rtlPrefix, includeSeparator = false) {
     val frontendParams = profile.frontend(simulationDebug)
-    val issueParams = IssueParams()
     val vectorEnabled = profile.vlen != 0
+    val issueParams = IssueParams(arith0Entries = if (vectorEnabled) 8 else 6)
     val commitParams = CommitParams(vectorEnabled = vectorEnabled)
     val actualL2Params = if (profile == CoreProfile.Performance) profile.l2 else l2Params
-    val frontend = Module(new Frontend(p = frontendParams, c = profile.icache,
+    val actualICache = if (profile.privileged) profile.icache else profile.icache.copy(sets = 64)
+    val frontend = Module(new Frontend(p = frontendParams, c = actualICache,
         tlbEnabled = profile.privileged, issue = issueParams, ramBackend = ramBackend,
         vectorEnabled = vectorEnabled))
     val middleend = Module(new Middleend(frontendParams = frontendParams, issueParams = issueParams,
@@ -51,7 +52,13 @@ class ZirconCore(
         scratchpadEnabled = scratchpadEnabled))
     val commit = Module(new Commit(fp = frontendParams, issue = issueParams,
         simulationDebug = simulationDebug, privileged = profile.privileged, cp = commitParams))
-    val l2 = Module(new L2Cache(ramBackend = ramBackend, p = actualL2Params, observe = simulationDebug))
+    val l2Io: L2CacheIO = if (profile == CoreProfile.Performance) {
+        val bypass = Module(new L2Bypass(c = actualICache, p = actualL2Params, observe = simulationDebug))
+        bypass.io
+    } else {
+        val cache = Module(new L2Cache(ramBackend = ramBackend, c = actualICache, p = actualL2Params, observe = simulationDebug))
+        cache.io
+    }
     val bridge = Module(new L2AXI4Bridge(actualL2Params, dataBits = profile.axiDataBits))
 
     /* Major pipeline blocks exchange one owned interface per module boundary. */
@@ -78,9 +85,9 @@ class ZirconCore(
         backend.io.vector.get.roundingMode := commit.io.csr.state.frm
     }
     /* Instruction, data and page-table traffic share the unified L2 and AXI bridge. */
-    frontend.io.mem.l2 <> l2.io.icache
-    backend.io.l2 <> l2.io.dcache
-    l2.io.memory <> bridge.io.memory
+    frontend.io.mem.l2 <> l2Io.icache
+    backend.io.l2 <> l2Io.dcache
+    l2Io.memory <> bridge.io.memory
     bridge.io.axi <> io.axi
 
     /* Commit owns CSR state; the core shell supplies time, interrupts and cache-idle status. */
@@ -108,7 +115,7 @@ class ZirconCore(
         csrIrq.supervisorExternal := irq.seip
         csrIrq
     }.getOrElse(0.U.asTypeOf(new CSRInterrupts))
-    commit.io.memoryIdle := backend.io.dcacheIdle && l2.io.idle
+    commit.io.memoryIdle := backend.io.dcacheIdle && l2Io.idle
     /* FENCE.I invalidates both L1s; SFENCE.VMA cleans DCache for the L2-backed PTW. */
     frontend.io.maintenance.request := commit.io.maintenance.request && commit.io.maintenance.invalidate
     frontend.io.maintenance.invalidate := true.B
@@ -116,11 +123,11 @@ class ZirconCore(
     backend.io.maintenance.invalidate := commit.io.maintenance.invalidate
     val l1MaintenanceDone = backend.io.maintenance.done &&
         (!commit.io.maintenance.invalidate || frontend.io.maintenance.done)
-    l2.io.maintenance.request := commit.io.maintenance.request &&
+    l2Io.maintenance.request := commit.io.maintenance.request &&
         commit.io.maintenance.invalidate && l1MaintenanceDone
-    l2.io.maintenance.invalidate := true.B
+    l2Io.maintenance.invalidate := true.B
     commit.io.maintenance.done := l1MaintenanceDone &&
-        (!commit.io.maintenance.invalidate || l2.io.maintenance.done)
+        (!commit.io.maintenance.invalidate || l2Io.maintenance.done)
 
     if (profile.privileged) {
     val ptw = Module(new PageTableWalker)
@@ -163,12 +170,12 @@ class ZirconCore(
     }
     frontend.io.mmu.response.valid := false.B
     frontend.io.mmu.response.bits := 0.U.asTypeOf(new ICacheTranslation)
-    ptw.io.iptw <> l2.io.iptw
-    ptw.io.dptw <> l2.io.dptw
+    ptw.io.iptw <> l2Io.iptw
+    ptw.io.dptw <> l2Io.dptw
     } else {
         frontend.io.mmu.response.valid := false.B
         frontend.io.mmu.response.bits := 0.U.asTypeOf(new ICacheTranslation)
-        Seq(l2.io.iptw, l2.io.dptw).foreach { port =>
+        Seq(l2Io.iptw, l2Io.dptw).foreach { port =>
             port.req.valid := false.B
             port.req.bits := 0.U.asTypeOf(port.req.bits)
             port.rsp.ready := true.B
@@ -239,21 +246,21 @@ class ZirconCore(
         io.debug.get.performance.dcacheStoreHits := backend.io.performance.get.dcache.storeHits
         io.debug.get.performance.dcacheStoreMisses := backend.io.performance.get.dcache.storeMisses
         io.debug.get.performance.dcacheMissBusyCycles := backend.io.performance.get.dcache.missBusyCycles
-        io.debug.get.performance.l2InstructionVisits := l2.io.performance.get.instructionVisits
-        io.debug.get.performance.l2InstructionHits := l2.io.performance.get.instructionHits
-        io.debug.get.performance.l2InstructionMisses := l2.io.performance.get.instructionMisses
-        io.debug.get.performance.l2DataVisits := l2.io.performance.get.dataVisits
-        io.debug.get.performance.l2DataHits := l2.io.performance.get.dataHits
-        io.debug.get.performance.l2DataMisses := l2.io.performance.get.dataMisses
-        io.debug.get.performance.l2InstructionVictimInsertions := l2.io.performance.get.instructionVictimInsertions
-        io.debug.get.performance.l2DataVictimInsertions := l2.io.performance.get.dataVictimInsertions
-        io.debug.get.performance.lowerMemoryReads := l2.io.performance.get.lowerMemoryReads
-        io.debug.get.performance.lowerMemoryWrites := l2.io.performance.get.lowerMemoryWrites
-        io.debug.get.performance.l2EngineBusyCycles := l2.io.performance.get.engineBusyCycles
+        io.debug.get.performance.l2InstructionVisits := l2Io.performance.get.instructionVisits
+        io.debug.get.performance.l2InstructionHits := l2Io.performance.get.instructionHits
+        io.debug.get.performance.l2InstructionMisses := l2Io.performance.get.instructionMisses
+        io.debug.get.performance.l2DataVisits := l2Io.performance.get.dataVisits
+        io.debug.get.performance.l2DataHits := l2Io.performance.get.dataHits
+        io.debug.get.performance.l2DataMisses := l2Io.performance.get.dataMisses
+        io.debug.get.performance.l2InstructionVictimInsertions := l2Io.performance.get.instructionVictimInsertions
+        io.debug.get.performance.l2DataVictimInsertions := l2Io.performance.get.dataVictimInsertions
+        io.debug.get.performance.lowerMemoryReads := l2Io.performance.get.lowerMemoryReads
+        io.debug.get.performance.lowerMemoryWrites := l2Io.performance.get.lowerMemoryWrites
+        io.debug.get.performance.l2EngineBusyCycles := l2Io.performance.get.engineBusyCycles
         io.debug.get.backend := backend.io.debug.get
         io.debug.get.throughput := backend.io.throughput.get
         io.debug.get.memoryIdle := commit.io.memoryIdle
-        io.debug.get.l2Idle := l2.io.idle
+        io.debug.get.l2Idle := l2Io.idle
     }
     }
 }

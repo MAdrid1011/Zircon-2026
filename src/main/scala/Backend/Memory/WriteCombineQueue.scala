@@ -27,7 +27,7 @@ class WriteCombineQueue(depth: Int = 8) extends Module {
     val lastBeatAddress = Reg(UInt(34.W))
     val nextBeatAddress = Reg(UInt(34.W))
     val count = RegInit(0.U(4.W))
-    val age = RegInit(0.U(3.W))
+    val age = RegInit(0.U(5.W))
     val data = RegInit(VecInit.fill(depth)(0.U(64.W)))
     val mask = RegInit(VecInit.fill(depth)(0.U(8.W)))
     // The current and next beat positions stay one-hot. They drive the wide
@@ -49,7 +49,7 @@ class WriteCombineQueue(depth: Int = 8) extends Module {
     val ready = canAppend && !io.out.valid && !inflight
     io.enq.ready := ready
 
-    val flushAge = valid && !sealedBurst && age === 7.U
+    val flushAge = valid && !sealedBurst && age === 31.U
     io.out.valid := valid && !inflight && (sealedBurst || count === depth.U || flushAge)
     io.out.bits := 0.U.asTypeOf(new DMemoryRequest)
     io.out.bits.paddr := base

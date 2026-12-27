@@ -6,11 +6,12 @@ class CommitSideTableWrite(depth: Int, width: Int) extends Bundle {
     val data = UInt(width.W)
 }
 
-/** Vector state consumed at architectural retirement. */
+/** Compact vector state consumed at architectural retirement (25 bits vs 71 bits). */
 class CommitVectorResult extends Bundle {
     val configuration = Bool()
-    val vl = UInt(32.W)
-    val vtype = UInt(32.W)
+    val vl = UInt(9.W)
+    val vtypeVill = Bool()
+    val vtypeLow = UInt(8.W)
     val fflags = UInt(5.W)
     val saturated = Bool()
 }

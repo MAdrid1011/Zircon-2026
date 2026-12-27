@@ -10,7 +10,7 @@ sealed trait CoreProfile {
     def vlen: Int
     def vector: VectorParams = VectorParams()
     def frontend(observe: Boolean): FrontendParams = FrontendParams(observe = observe)
-    final def icache: ICacheParams = ICacheParams(tlbEnabled = privileged, directPhysical = !privileged)
+    final def icache: ICacheParams = ICacheParams(sets = 32, tlbEnabled = privileged, directPhysical = !privileged)
 }
 
 object CoreProfile {
@@ -30,7 +30,21 @@ object CoreProfile {
         val l2 = L2CacheParams(sets = 128)
         val vlen = 256
         override def frontend(observe: Boolean): FrontendParams = FrontendParams(
-            historyLengths = Seq(4, 8, 16, 32, 64), rasDepth = 8, observe = observe)
+            fastBtbSets = 16,
+            btbSets = 16,
+            btbWays = 2,
+            phtSets = 64,
+            tageSets = 64,
+            historyLengths = Seq(4, 16, 64),
+            ittageSets = 8,
+            ittageHistoryLengths = Seq(4),
+            scBiasSets = 16,
+            scSets = 32,
+            scHistoryLengths = Seq(4),
+            scThresholdSets = 8,
+            loopSets = 16,
+            rasDepth = 8,
+            observe = observe)
     }
     def named(name: String): CoreProfile = name match {
         case "system" => System
