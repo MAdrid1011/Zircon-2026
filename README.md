@@ -39,12 +39,12 @@ FP32 数组计算。性能配置支持 Zve32f、VLEN=256 和八个 32 bit lane�
 | --- | --- |
 | ISA | `RV32IMAF_Zicsr_Zifencei_Zaamo_Zalrsc` |
 | 取指 / 译码与派发 / 退休宽度 | 4 / 3 / 3 |
-| 整数 / 浮点物理寄存器 | 64 / 40 |
+| 整数 / 浮点物理寄存器 | 64 / 64 |
 | ROB / SQ / Store Buffer | 36 / 12 / 4 项 |
 | FTQ / Fetch Queue | 16 / 8 项 |
 | 计算流水线 | 2 x `ArithBranch` + 1 x `MixArithPipeline` |
 | 访存流水线 | LS0 Load + LS1 Load/Store Address，Store Data 独立发射 |
-| L1 ICache / DCache | 各 2 KiB，2 路组相连，64 B Cache Line |
+| L1 ICache / DCache | 4 KiB / 2 KiB，2 路组相连，64 B Cache Line |
 | L2 Cache | 8 KiB，4 路组相连，64 B Cache Line |
 | 外部 AXI4 数据通路 | 64 位，8 B/beat |
 | 非缓存写合并 | PMA 专用窗口，最多 8 个连续 AXI beat |

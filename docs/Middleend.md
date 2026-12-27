@@ -51,10 +51,11 @@ Rename 输出进入三槽段间寄存器，派发组整组进入、整组退出�
 唤醒的失败由 Load replay 撤销
 对应的就绪状态。
 
-`Dispatcher` 将标量指令送入六个发射队列：两条整数/分支队列、`MixArith` 队列、LS0 Load
-队列、LS1 Load/Store Address 队列和 Store Data 队列。Store 同时生成地址和数据任务；只有
+`Dispatcher` 在系统配置下将标量指令送入 6 个发射队列（两条整数/分支队列、`MixArith`、
+LS0 Load、LS1 Load/Store Address 与 Store Data）；性能配置使用单条 `Arith0` 对应 5 个标量队列，
+并额外提供向量计算与向量访存队列，与标量派发组共同准入。Store 同时生成地址和数据任务；只有
 两个目标队列都能接受时才完成该条 Store 的派发。ROB、SQ 和 FTQ 的空间许可与发射队列空间
-共同决定整组准入。性能核心另外提供向量计算与向量访存队列，与标量派发组共同准入。
+共同决定整组准入。
 
 ## 默认参数配置
 
