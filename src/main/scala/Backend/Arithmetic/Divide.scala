@@ -388,7 +388,7 @@ class DivSqrtSRT4(val tagWidth: Int = 32) extends Module {
     val radicand = Mux(exponentA.asUInt(0), dividend >> 1, dividend >> 2)
     val initial = Mux(fp1, dividend, Mux(delta(0), dividend >> 1, dividend))
 
-    // -- EX2 ITERATE: one signed radix-4 digit per cycle, with carry-save feedback --
+    // -- EX2 ITERATE: two signed radix-4 digits per cycle, with carry-save feedback --
     val step = Module(new SRT4Iteration)
     step.io.sqrt := r2.meta.op === FSQRT.U
     step.io.first := iterFirst
@@ -399,6 +399,22 @@ class DivSqrtSRT4(val tagWidth: Int = 32) extends Module {
     step.io.result := r2.result
     step.io.resultMinus := r2.resultMinus
     step.io.position := iterPosition(Width - 1, 2)
+    val secondStep = Module(new SRT4Iteration)
+    secondStep.io.sqrt := r2.meta.op === FSQRT.U
+    secondStep.io.first := false.B
+    secondStep.io.divisor := r2.multiple(Width - 3, 0)
+    secondStep.io.negativeDivisor := iterNegativeDivisor
+    secondStep.io.sum := step.io.nextSum
+    secondStep.io.carry := step.io.nextCarry
+    secondStep.io.result := step.io.nextResult
+    secondStep.io.resultMinus := step.io.nextMinus
+    secondStep.io.position := step.io.nextPosition(Width - 1, 2)
+    val runSecondStep = iterCount > 1.U
+    val nextSum = Mux(runSecondStep, secondStep.io.nextSum, step.io.nextSum)
+    val nextCarry = Mux(runSecondStep, secondStep.io.nextCarry, step.io.nextCarry)
+    val nextResult = Mux(runSecondStep, secondStep.io.nextResult, step.io.nextResult)
+    val nextResultMinus = Mux(runSecondStep, secondStep.io.nextMinus, step.io.nextMinus)
+    val nextPosition = Mux(runSecondStep, secondStep.io.nextPosition, step.io.nextPosition)
 
     // -- EX2 RESOLVE: residual CPA and correction-multiple generation in parallel --
     val resolved = BLevelPAdder36.sum(r2.residual, iterCarry, 0.U)
@@ -512,14 +528,14 @@ class DivSqrtSRT4(val tagWidth: Int = 32) extends Module {
             }
         }
         when(ex2Busy && !ex2Resolving) {
-            r2.residual := step.io.nextSum
-            iterCarry := step.io.nextCarry
-            r2.result := step.io.nextResult
-            r2.resultMinus := step.io.nextMinus
-            iterPosition := step.io.nextPosition
+            r2.residual := nextSum
+            iterCarry := nextCarry
+            r2.result := nextResult
+            r2.resultMinus := nextResultMinus
+            iterPosition := nextPosition
             iterFirst := false.B
-            iterCount := iterCount - 1.U
-            when(iterCount === 1.U) { ex2Resolving := true.B }
+            iterCount := iterCount - Mux(runSecondStep, 2.U, 1.U)
+            when(iterCount <= 2.U) { ex2Resolving := true.B }
         }
         when(ex2Resolving) {
             r2.residual := resolved

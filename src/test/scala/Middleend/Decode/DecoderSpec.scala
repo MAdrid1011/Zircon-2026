@@ -51,9 +51,9 @@ class DecoderPassthroughTestTop extends Module {
 class DecoderSpec extends AnyFreeSpec with ChiselSim {
     import DecoderReference._
 
-    "all 96 rows match pinned RISC-V encodings and reject ambiguous tables during elaboration" in {
+    "all 97 rows match pinned RISC-V encodings and reject ambiguous tables during elaboration" in {
         val rows = DecodeTable.entries
-        assert(encodings.size == 96 && controls.size == 96 && rows.size == 96)
+        assert(encodings.size == 97 && controls.size == 97 && rows.size == 97)
         assert(rows.map(_.name).toSet == encodings.map(_.name).toSet)
         assert(controls.keySet == encodings.map(_.name).toSet)
         val byName = encodings.map(e => e.name -> e).toMap
@@ -153,7 +153,7 @@ class DecoderSpec extends AnyFreeSpec with ChiselSim {
                 // All FP functions/rm values, with all rs2 encodings for constrained unary families.
                 for (f7 <- 0 until 128; f3 <- 0 until 8; rs2 <- Seq(0, 1, 2, 31))
                     check((BigInt(f7) << 25) | (rs2 << 20) | (f3 << 12) | 0x53)
-                for (f7 <- Seq(44, 96, 104, 112, 120); f3 <- 0 until 8; rs2 <- 0 until 32)
+                for (f7 <- Seq(44, 97, 104, 112, 120); f3 <- 0 until 8; rs2 <- 0 until 32)
                     check((BigInt(f7) << 25) | (rs2 << 20) | (f3 << 12) | 0x53)
                 for (opcode <- Seq(0x43, 0x47, 0x4b, 0x4f); fmt <- 0 until 4; rm <- 0 until 8; rs3 <- Seq(0, 31))
                     check((BigInt(rs3) << 27) | (fmt << 25) | (rm << 12) | opcode)
@@ -172,7 +172,7 @@ class DecoderSpec extends AnyFreeSpec with ChiselSim {
     }
 
     "single-lane scalar target decode covers integer, floating, atomic, system and illegal boundaries" in {
-        // The pinned 96-row reference covers scalar ISA; RVV owns the other
+        // The pinned 97-row reference covers scalar ISA; RVV owns the other
         // encodings in the shared floating-point load/store opcode space.
         exercise(DecodeSupport.target.copy(units = DecodeSupport.target.units - DecodeUnit.Vector), full = true)
     }

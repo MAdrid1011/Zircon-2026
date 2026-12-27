@@ -23,6 +23,7 @@ class ALU(pipelined: Boolean = false) extends Module {
     val isXor = capture(io.op === XOR)
     val isSll = capture(io.op === SLL)
     val isSra = capture(io.op === SRA)
+    val isCtz = capture(io.op === CTZ)
 
     // SUB, SLT and SLTU share the same subtraction controls.
     val subtract = (io.op === SUB) || io.op === SLT || io.op === SLTU
@@ -40,7 +41,7 @@ class ALU(pipelined: Boolean = false) extends Module {
         !(src1(31) ^ src2(31)) && adder.io.res(31)
     val rightShift = capture(io.op === SRL || io.op === SRA)
     val useAdder = capture(io.op === ADD || io.op === SUB)
-    val usePcStep = !(useAdder || isSlt || isSltu || isAnd || isOr || isXor || isSll || rightShift)
+    val usePcStep = !(useAdder || isSlt || isSltu || isAnd || isOr || isXor || isSll || rightShift || isCtz)
     io.res := Mux1H(Seq(
         useAdder -> adder.io.res,
         usePcStep -> pcStep,
@@ -51,5 +52,6 @@ class ALU(pipelined: Boolean = false) extends Module {
         isXor -> (src1 ^ src2),
         isSll -> Reverse(shifter.io.res),
         rightShift -> shifter.io.res,
+        isCtz -> Mux(src1.orR, chisel3.util.PriorityEncoder(src1), 32.U),
     ))
 }

@@ -10,6 +10,7 @@ object VectorExecution {
     val Store = 4
     val Serial = 5
     val FpLogic = 6
+    val RegisterPermute = 7
 }
 
 object VectorSerialOperation {

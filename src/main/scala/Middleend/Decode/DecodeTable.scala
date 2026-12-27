@@ -63,6 +63,10 @@ object DecodeTable {
             src2Imm = true
         )
     }
+    private val unaryInteger = Seq(
+        DecodeEntry("CTZ", Instructions.CTZ, ALU, EXEOp.CTZ.litValue.toInt,
+            src = Seq(Integer), dest = Integer)
+    )
     private val upperImmediate = Seq(
         DecodeEntry(
             "LUI",
@@ -356,7 +360,7 @@ object DecodeTable {
         DecodeEntry("WFI", Instructions.WFI, System, SystemOp.WFI),
     )
 
-    val entries: Seq[DecodeEntry] = integerRegister ++ integerImmediate ++ upperImmediate ++ branches ++
+    val entries: Seq[DecodeEntry] = integerRegister ++ integerImmediate ++ unaryInteger ++ upperImmediate ++ branches ++
         loads ++ stores ++ integerMultiply ++ integerDivide ++ floatingMultiply ++ floatingDivide ++
         floatingBinary ++ floatingUnary ++ atomics ++ csr ++ system
 
@@ -380,7 +384,7 @@ object DecodeTable {
             require(!row.rounding || row.usesFp, s"${row.name}: rounding requires floating operands")
             require(row.aqrl == (row.fu == Atomic), s"${row.name}: atomic ordering mismatch")
             val localOps = row.fu match {
-                case ALU => integerRegister.map(_.op).toSet
+                case ALU => integerRegister.map(_.op).toSet ++ unaryInteger.map(_.op)
                 case Branch => branches.map(_.op).toSet
                 case Multiply => integerMultiply.map(_.op).toSet ++ floatingMultiply.map(_.op)
                 case Divide => integerDivide.map(_.op).toSet ++ floatingDivide.map(_.op)

@@ -241,7 +241,7 @@ class SharedDivSqrtSpec extends AnyFreeSpec with ChiselSim {
                     if (r(1)) {
                         next = next.updated(1, pipe(0))
                         val n = pipe(0).map(iterations).getOrElse(0)
-                        remaining = if (n == 0) 0 else n + 1
+                        remaining = if (n == 0) 0 else (n + 1) / 2 + 1
                     } else if (remaining > 0) remaining -= 1
                     if (r(0)) next = next.updated(0, input)
                     pipe = next

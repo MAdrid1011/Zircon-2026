@@ -55,7 +55,7 @@ class BackendIO(
 class Backend(
     val p: BackendParams = BackendParams(),
     val issueParams: IssueParams = IssueParams(),
-    val loadParams: LoadPipelineParams = LoadPipelineParams(numIntPhys = 64, numFpPhys = 40),
+    val loadParams: LoadPipelineParams = LoadPipelineParams(numIntPhys = 64, numFpPhys = 64),
     val ramBackend: DualPortRamBackend = DualPortRamBackend.Vivado,
     val tlbEnabled: Boolean = true,
     val observe: Boolean = false,
@@ -82,9 +82,12 @@ class Backend(
     val io = IO(new BackendIO(p, issueParams, loadParams, dcacheParams, tlbEnabled, observe, vectorEnabled, scratchpadEnabled))
 
     /* IssueQueueIndex is the shared ordering contract for dispatch, counters and execution pipes. */
+    val singleArith = vectorEnabled
     val queues = issueParams.queueParams.zipWithIndex.map { case (params, index) =>
         val directCandidates = if (index <= IssueQueueIndex.MixArith) 2 else 0
-        Module(new IssueQueue(p, params, directCandidates, parallelSpeculationSummary = vectorEnabled))
+        Module(new IssueQueue(p, params, directCandidates,
+            parallelSpeculationSummary = vectorEnabled,
+            disabled = singleArith && index == IssueQueueIndex.Arith1))
     }
     val arith0IQ = queues(IssueQueueIndex.Arith0)
     val arith1IQ = queues(IssueQueueIndex.Arith1)
@@ -95,7 +98,7 @@ class Backend(
 
     /* Five execution pipes consume six queues because LS1 owns independent STA and STD inputs. */
     val arith0 = Module(new ArithBranch)
-    val arith1 = Module(new ArithBranch)
+    val arith1 = Module(new ArithBranch(disabled = singleArith))
     val arithPipes = Seq(arith0, arith1)
     val mixArith = Module(new MixArithPipeline)
     val ls0 = Module(new LoadPipeline(loadParams))
@@ -245,10 +248,12 @@ class Backend(
             wake
         })
         memoryIQ.io.wakeup := iq.io.wakeup
-        val serialIssue = iq.io.vector.get.issue.control.execution === VectorExecution.Serial.U
+        val fastPermute = VectorFastPermute.eligible(iq.io.issue.bits.inst, iq.io.vector.get.issue)
+        val serialIssue = iq.io.vector.get.issue.control.execution === VectorExecution.Serial.U && !fastPermute
         compute.io.in.valid := iq.io.issue.valid && !serialIssue && serial.io.idle
         compute.io.in.bits.scalar := iq.io.issue.bits
         compute.io.in.bits.vector := iq.io.vector.get.issue
+        when(fastPermute) { compute.io.in.bits.vector.control.execution := VectorExecution.RegisterPermute.U }
         serial.io.in.valid := iq.io.issue.valid && serialIssue && compute.io.idle
         serial.io.in.bits.scalar := iq.io.issue.bits
         serial.io.in.bits.vector := iq.io.vector.get.issue

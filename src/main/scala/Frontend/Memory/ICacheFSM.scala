@@ -2,7 +2,7 @@
 import chisel3._
 import chisel3.util._
 
-class ICacheFSMCacheIO extends Bundle {
+class ICacheFSMCacheIO(refillBeats: Int = 1) extends Bundle {
     val rreq = Input(Bool())
     val uncache = Input(Bool())
     val fault = Input(Bool())
@@ -14,6 +14,7 @@ class ICacheFSMCacheIO extends Bundle {
     val cmiss = Output(Bool())
     val tagvWe = Output(UInt(2.W))
     val memWe = Output(UInt(2.W))
+    val refillBeat = Output(UInt(math.max(1, log2Ceil(refillBeats)).W))
     val addrOH = Output(UInt(3.W))
     val lruUpd = Output(UInt(2.W))
     val start = Output(Bool())
@@ -29,13 +30,14 @@ class ICacheFSML2IO extends Bundle {
     val pending = Output(Bool())
 }
 
-class ICacheFSMIO extends Bundle {
-    val cc = new ICacheFSMCacheIO
+class ICacheFSMIO(refillBeats: Int = 1) extends Bundle {
+    val cc = new ICacheFSMCacheIO(refillBeats)
     val l2 = new ICacheFSML2IO
 }
 
-class ICacheFSM extends Module {
-    val io = IO(new ICacheFSMIO)
+class ICacheFSM(val refillBeats: Int = 1) extends Module {
+    require(refillBeats >= 1 && isPow2(refillBeats))
+    val io = IO(new ICacheFSMIO(refillBeats))
 
     // Keep the original miss, installation and two-phase RAM recovery sequence.
     val mIdle = 1.U(4.W)
@@ -47,10 +49,13 @@ class ICacheFSM extends Module {
     val readIssued = RegInit(false.B)
     val requestHeld = RegInit(false.B)
     val waited = RegNext(mState(3), false.B)
+    val refillCounter = if (refillBeats > 1) Some(RegInit(0.U(log2Ceil(refillBeats).W))) else None
+    val releasedInRefill = if (refillBeats > 1) Some(RegInit(false.B)) else None
 
     io.cc.cmiss := false.B
     io.cc.tagvWe := 0.U
     io.cc.memWe := 0.U
+    io.cc.refillBeat := refillCounter.getOrElse(0.U(1.W))
     // Normal requests always launch S1. A disabled SRAM port retains its last result.
     io.cc.addrOH := 1.U
     io.cc.lruUpd := 0.U
@@ -60,6 +65,7 @@ class ICacheFSM extends Module {
     io.l2.pending := readIssued
 
     when(mState(0)) {
+        releasedInRefill.foreach(_ := false.B)
         when(io.cc.rreq && !io.cc.flush && !io.cc.fault) {
             when(io.cc.uncache || !io.cc.hit.orR) {
                 mState := mMiss
@@ -81,22 +87,38 @@ class ICacheFSM extends Module {
         when(io.l2.rrsp) {
             readIssued := false.B
             when(!io.l2.more) {
+                refillCounter.foreach(_ := 0.U)
                 mState := Mux(!io.cc.rreq || io.cc.flush || io.cc.uncache || io.l2.error, mWait, mRefill)
             }
         }
     }
     when(mState(2)) {
-        mState := mWait
-        when(!io.cc.flush) {
+        val lastBeat = refillCounter.map(_ === (refillBeats - 1).U).getOrElse(true.B)
+        when(io.cc.flush) {
+            mState := mWait
+            refillCounter.foreach(_ := 0.U)
+        }.otherwise {
             io.cc.addrOH := 4.U
-            io.cc.lruUpd := ~lruReg
-            io.cc.tagvWe := lruReg
             io.cc.memWe := lruReg
+            if (refillBeats > 1) {
+                when(refillCounter.get === 0.U) {
+                    io.cc.cmiss := true.B
+                    releasedInRefill.get := true.B
+                }
+            }
+            when(lastBeat) {
+                io.cc.lruUpd := ~lruReg
+                io.cc.tagvWe := lruReg
+                mState := mWait
+                refillCounter.foreach(_ := 0.U)
+            }.otherwise {
+                refillCounter.foreach(cnt => cnt := cnt + 1.U)
+            }
         }
     }
     when(mState(3)) {
         // Restore the held IF1 address once after refill; later disabled cycles retain the result.
-        io.cc.cmiss := !waited
+        io.cc.cmiss := !waited && !releasedInRefill.getOrElse(false.B)
         io.cc.ready := waited && (!io.cc.rreq || io.cc.responseReady || io.cc.flush)
         when(!waited) { io.cc.addrOH := 2.U }
         when(io.cc.ready) { mState := mIdle }

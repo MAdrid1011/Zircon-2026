@@ -119,11 +119,26 @@ class IssueQueue(
     val directWakeupCandidates: Int = 0,
     val orderedIssue: Boolean = false,
     val parallelSpeculationSummary: Boolean = false,
+    val disabled: Boolean = false,
 ) extends Module {
-    override def desiredName: String = s"${q.profile.label}IssueQueue"
+    override def desiredName: String =
+        if (disabled) s"${q.profile.label}DisabledIssueQueue" else s"${q.profile.label}IssueQueue"
 
     val io = IO(new IssueQueueIO(p, q, directWakeupCandidates))
-    private val vectorEnabled = q.profile == IssueQueueProfile.Vector
+    if (disabled) {
+        io.issue.valid := false.B
+        io.issue.bits := 0.U.asTypeOf(new BackendPackage(p))
+        io.vector.foreach(_.issue := 0.U.asTypeOf(new VectorInstructionMetadata))
+        io.issueWakeup.foreach(_ := 0.U.asTypeOf(new BackendWakeupCandidate(p)))
+        io.freeCount := q.entries.U
+        io.freePrefix := ~0.U(q.enqueueWidth.W)
+        io.occupancy := 0.U
+        io.replayOccupancy := 0.U
+        io.replayBlocked := false.B
+        io.operandBlocked := false.B
+        io.resourceBlocked := false.B
+    } else {
+    val vectorEnabled = q.profile == IssueQueueProfile.Vector
     require(!vectorEnabled || (q.enqueueWidth == 1 && q.replayEntries == 0 && directWakeupCandidates == 0))
     require(!orderedIssue || vectorEnabled)
 
@@ -145,14 +160,14 @@ class IssueQueue(
     // evaluate every physical candidate in parallel using its age relations
     // and then muxing that rank back into a physical slot.
     val olderSlots = RegInit(VecInit.fill(q.entries)(0.U(q.entries.W)))
-    private val replayDepth = math.max(q.replayEntries, 1)
+    val replayDepth = math.max(q.replayEntries, 1)
     val replayEntries = Reg(Vec(replayDepth, new IQEntry(p, vectorEnabled)))
     val replayValid = RegInit(VecInit.fill(replayDepth)(false.B))
     // Arithmetic issues record only their physical slot in the issue cycle.
     // The payload remains there until the following edge, when replay takes its
     // snapshot without extending issue selection into every replay D-input.
-    private val delayedCheckpoint = q.profile == IssueQueueProfile.ArithBranch
-    private val replayCanReserve = if (delayedCheckpoint) Some(RegInit((q.replayEntries >= 1).B)) else None
+    val delayedCheckpoint = q.profile == IssueQueueProfile.ArithBranch
+    val replayCanReserve = if (delayedCheckpoint) Some(RegInit((q.replayEntries >= 1).B)) else None
     val checkpointPendingValid = if (delayedCheckpoint) Some(RegInit(false.B)) else None
     val checkpointPendingPosition = if (delayedCheckpoint) {
         Some(RegInit(0.U(q.entries.W)))
@@ -167,12 +182,12 @@ class IssueQueue(
     // ArithBranch kills a failed token at its own issue boundary. Delay only the
     // queue-maintenance view so Load resolution cannot feed selection, compaction,
     // and replay allocation in the same cycle.
-    private val maintenanceFailedMask = if (q.profile == IssueQueueProfile.ArithBranch) {
+    val maintenanceFailedMask = if (q.profile == IssueQueueProfile.ArithBranch) {
         RegNext(Mux(io.flush, 0.U, io.speculation.failedMask), 0.U)
     } else {
         io.speculation.failedMask
     }
-    private val maintenanceResolvedMask = if (q.profile == IssueQueueProfile.ArithBranch) {
+    val maintenanceResolvedMask = if (q.profile == IssueQueueProfile.ArithBranch) {
         // Successful tokens clear immediately. A failed token remains identifiable
         // until the delayed failure update marks its source not-ready.
         (io.speculation.resolvedMask & ~io.speculation.failedMask) | maintenanceFailedMask
@@ -180,7 +195,7 @@ class IssueQueue(
         io.speculation.resolvedMask
     }
 
-    private def balancedOr(values: Seq[UInt]): UInt = {
+    def balancedOr(values: Seq[UInt]): UInt = {
         require(values.nonEmpty)
         if (values.size == 1) values.head
         else {
@@ -189,11 +204,11 @@ class IssueQueue(
         }
     }
 
-    private def balancedBoolOr(values: Seq[Bool]): Bool =
+    def balancedBoolOr(values: Seq[Bool]): Bool =
         balancedOr(values.map(_.asUInt)).orR
 
     /** Select the lowest-index asserted input without a serial priority chain. */
-    private def oldestOneHot(values: Seq[Bool]): UInt = {
+    def oldestOneHot(values: Seq[Bool]): UInt = {
         require(values.nonEmpty)
         VecInit(values.indices.map { position =>
             val olderExists = if (position == 0) false.B else balancedBoolOr(values.take(position))
@@ -202,7 +217,7 @@ class IssueQueue(
     }
 
     /** Select the oldest physical slot through the registered age order. */
-    private def oldestByAge(ready: Seq[Bool]): UInt = {
+    def oldestByAge(ready: Seq[Bool]): UInt = {
         require(ready.size == q.entries)
         // olderSlots only names live slots, so valid need not enter every
         // older-candidate comparison. It qualifies only the selected slot.
@@ -222,8 +237,8 @@ class IssueQueue(
 
     io.occupancy := count
     /** Normalize unused sources and absorb same-cycle wakeups into the stored package. */
-    private val waitsForSpeculationResolution = q.profile != IssueQueueProfile.ArithBranch
-    private def updateReady(item: BackendPackage): BackendPackage = {
+    val waitsForSpeculationResolution = q.profile != IssueQueueProfile.ArithBranch
+    def updateReady(item: BackendPackage): BackendPackage = {
         val updated = WireDefault(item)
         for (source <- 0 until 3) {
             val usedByProfile = (q.profile.sourceMask & (1 << source)) != 0
@@ -255,6 +270,9 @@ class IssueQueue(
                 val wakeFailed = balancedBoolOr(wakeMasks.zip(hits).map { case (mask, hit) =>
                     hit && (mask & (maintenanceFailedMask | io.speculation.failedMask)).orR
                 })
+                val wakeMaintenanceFailed = balancedBoolOr(wakeMasks.zip(hits).map { case (mask, hit) =>
+                    hit && (mask & maintenanceFailedMask).orR
+                })
                 val wakeUnresolved = if (waitsForSpeculationResolution) {
                     balancedBoolOr(wakeMasks.zip(hits).map { case (mask, hit) =>
                         hit && (mask & ~maintenanceResolvedMask).orR
@@ -268,7 +286,7 @@ class IssueQueue(
                     updated.sourceSpecMask(source) := 0.U
                 }.elsewhen(wake) {
                     updated.sourceReady(source) := !wakeFailed && !wakeUnresolved
-                    updated.sourceSpecMask(source) := wakeRemainingMask
+                    updated.sourceSpecMask(source) := Mux(wakeMaintenanceFailed, 0.U, wakeRemainingMask)
                 }.elsewhen(failed) {
                     updated.sourceReady(source) := false.B
                     updated.sourceSpecMask(source) := 0.U
@@ -284,7 +302,7 @@ class IssueQueue(
     }
 
     /** Check that dispatch routed the operation to a queue serving its unit. */
-    private def allowed(item: BackendPackage): Bool = {
+    def allowed(item: BackendPackage): Bool = {
         val unitAllowed = VecInit(q.profile.allowedUnits.toSeq.sorted.map(item.fu === _.U)).asUInt.orR
         q.profile match {
             case IssueQueueProfile.MixArith =>
@@ -296,21 +314,24 @@ class IssueQueue(
     }
 
     /** Gate an otherwise-ready instruction on the state of its destination unit. */
-    private val usedSources = (0 until 3).filter(source => (q.profile.sourceMask & (1 << source)) != 0)
-    private def speculationMask(item: BackendPackage): UInt =
+    val usedSources = (0 until 3).filter(source => (q.profile.sourceMask & (1 << source)) != 0)
+    def speculationMask(item: BackendPackage): UInt =
         usedSources.map(item.sourceSpecMask(_)).reduce(_ | _)
 
     // Reduce each wakeup's remaining tokens before selecting it. The summary
     // follows updateReady's exact invalid/wakeup/failure priority, independently
     // of the wide mask datapath stored with the source.
-    private def updatedSpeculationSummary(item: BackendPackage): Bool =
+    def updatedSpeculationSummary(item: BackendPackage): Bool =
         balancedBoolOr(usedSources.map { source =>
             val producers = io.wakeup.map(wakeup =>
                 (wakeup.prd =/= 0.U && wakeup.prd === item.prs(source), wakeup.specMask)).toSeq ++
                 io.directWakeup.toSeq.flatten.map(wakeup =>
                     (wakeup.valid && wakeup.prd =/= 0.U && wakeup.prd === item.prs(source), wakeup.specMask))
             val wake = balancedBoolOr(producers.map(_._1))
-            val wakeRemaining = balancedBoolOr(producers.map { case (hit, mask) =>
+            val wakeMaintenanceFailed = balancedBoolOr(producers.map { case (hit, mask) =>
+                hit && (mask & maintenanceFailedMask).orR
+            })
+            val wakeRemaining = !wakeMaintenanceFailed && balancedBoolOr(producers.map { case (hit, mask) =>
                 hit && (mask & ~maintenanceResolvedMask).orR
             })
             val failed = (item.sourceSpecMask(source) & maintenanceFailedMask).orR
@@ -318,7 +339,7 @@ class IssueQueue(
             item.sourceValid(source) && (wakeRemaining || !wake && !failed && remaining)
         })
 
-    private def resourceReady(entry: IQEntry, oldest: Bool = false.B): Bool = q.profile match {
+    def resourceReady(entry: IQEntry, oldest: Bool = false.B): Bool = q.profile match {
         case IssueQueueProfile.Vector =>
             Mux(entry.vectorGrouped.get,
                 // The oldest queued instruction has no producer left in this
@@ -335,13 +356,13 @@ class IssueQueue(
         case _ => true.B
     }
 
-    private def operandsReady(item: BackendPackage): Bool = (0 until 3).map { source =>
+    def operandsReady(item: BackendPackage): Bool = (0 until 3).map { source =>
         val usedByProfile = (q.profile.sourceMask & (1 << source)) != 0
         if (usedByProfile) !item.sourceValid(source) || item.sourceReady(source) else true.B
     }.reduce(_ && _)
 
     /** A ready source is re-tagged by an unresolved or failed wakeup this cycle. */
-    private def losesReadyOnWakeup(item: BackendPackage): Bool = {
+    def losesReadyOnWakeup(item: BackendPackage): Bool = {
         val unresolvedOrFailed = ~maintenanceResolvedMask |
             maintenanceFailedMask | io.speculation.failedMask
         val losses = usedSources.map { source =>
@@ -362,16 +383,16 @@ class IssueQueue(
     // A replayed producer may publish a new speculative wakeup for a source that
     // was ready from an older attempt. Block that stale ready bit from issuing
     // while updateReady installs the new token.
-    private def vectorTags(metadata: VectorInstructionMetadata): Seq[UInt] =
+    def vectorTags(metadata: VectorInstructionMetadata): Seq[UInt] =
         metadata.source.toSeq.flatMap(_.toSeq) :+ metadata.mask
-    private def vectorUsed(metadata: VectorInstructionMetadata): Seq[Bool] =
+    def vectorUsed(metadata: VectorInstructionMetadata): Seq[Bool] =
         (0 until 3).flatMap(source => (0 until 8).map(index =>
             index.U < metadata.groups.sourceCount(source))) :+ metadata.groups.mask
-    private def initialVectorReady(metadata: VectorInstructionMetadata): UInt =
+    def initialVectorReady(metadata: VectorInstructionMetadata): UInt =
         VecInit(vectorTags(metadata).zip(vectorUsed(metadata)).map { case (tag, used) =>
             !used || io.vector.get.ready(tag)
         }).asUInt
-    private def updateVectorReady(entry: IQEntry): UInt =
+    def updateVectorReady(entry: IQEntry): UInt =
         VecInit(vectorTags(entry.vector.get).zipWithIndex.map { case (tag, index) =>
             entry.vectorReady.get(index) || io.vector.get.wakeup.map(wake =>
                 wake.valid && wake.bits === tag).reduce(_ || _)
@@ -710,7 +731,7 @@ class IssueQueue(
     val countAfterRemove = count - removeCount
     val nextCount = countAfterRemove + enqueueCount
     val nextFreeCount = freeCountState + removeCount - enqueueCount
-    private val maxRemoveCount = q.profile match {
+    val maxRemoveCount = q.profile match {
         case IssueQueueProfile.LoadStoreAddress => 2
         case _ => 1
     }
@@ -929,5 +950,6 @@ class IssueQueue(
                 "Replay queue contains a duplicate instruction",
             )
         }
+    }
     }
 }

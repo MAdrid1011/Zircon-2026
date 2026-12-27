@@ -39,8 +39,7 @@ Store Data 队列 5 项。队列以固定物理槽保存 payload，用年龄关�
 
 ## 执行流水线
 
-`Arith0` 和 `Arith1` 均使用 `ArithBranch`，执行整数 ALU、条件分支、JAL 和 JALR。两条流水线
-具有相同的 RF、EX、WB 边界，并可互相接收旁路结果。
+`system` 配置使用 `Arith0` 和 `Arith1` 两条 `ArithBranch` 流水线执行整数 ALU、条件分支、JAL 和 JALR；`performance` 配置裁减 `Arith1` 并将 `Arith0` 发射队列扩至 8 项，集中面积于 SIMD8 向量算力与双访存通路。
 
 `MixArithPipeline` 执行整数乘除、FP32 加减乘、融合乘加、除法、平方根、比较、分类、符号操作、
 搬运与整数/浮点转换。CSR 指令也由该队列发射，并在获得 `Commit` 的按序授权后访问 CSR 状态。

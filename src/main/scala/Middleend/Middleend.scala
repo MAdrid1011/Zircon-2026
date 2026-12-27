@@ -376,7 +376,7 @@ class Middleend(
     }
 
     /* Dispatch sees complete backend packages and emits one indexed group per issue queue. */
-    val dispatcher = Module(new Dispatcher(backendParams, issueParams))
+    val dispatcher = Module(new Dispatcher(backendParams, issueParams, singleArith = vectorEnabled))
     dispatcher.io.in.valid := renameStageValid
     dispatcher.io.dispatchClass := VecInit(renameStageEntries.map(_.dispatchClass))
     for (lane <- 0 until width) {

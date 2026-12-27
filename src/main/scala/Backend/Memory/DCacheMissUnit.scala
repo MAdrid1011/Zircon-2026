@@ -31,6 +31,8 @@ class DCacheInstall extends Bundle {
     val way = UInt(l1Way.W)
     val data = UInt(l1LineBits.W)
     val dirty = Bool()
+    val beat = UInt(2.W)
+    val last = Bool()
 }
 
 class DCacheMissCompletion(p: DCacheParams) extends Bundle {
@@ -62,6 +64,10 @@ class DCacheMissUnitIO(p: DCacheParams) extends Bundle {
     val complete = Decoupled(new DCacheMissCompletion(p))
     val busy = Output(Bool())
     val wideLoadPending = Output(UInt(2.W))
+    val victimReadValid = Output(Bool())
+    val victimReadRow = Output(UInt((p.indexBits + 2).W))
+    val victimReadWay = Output(UInt(l1Way.W))
+    val victimReadData = Input(UInt(128.W))
 }
 
 /** One outstanding cached refill or ordered uncached access.
@@ -69,17 +75,24 @@ class DCacheMissUnitIO(p: DCacheParams) extends Bundle {
   * Every outward control output is decoded from `state`. Lower response data only
   * updates local registers and cannot reach another module combinationally.
   */
-class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
+class DCacheMissUnit(
+    val p: DCacheParams = DCacheParams(),
+    val compactDataRam: Boolean = false,
+) extends Module {
     val io = IO(new DCacheMissUnitIO(p))
 
-    val idle :: send :: waitResponse :: install :: respond :: Nil = Enum(5)
+    val idle :: readVictim :: send :: waitResponse :: install :: respond :: Nil = Enum(6)
     val state = RegInit(idle)
     // The idle state prewrites both payloads before any request can observe them.
     val entry = Reg(new DCacheMissEntry(p))
-    val line = Reg(UInt(l1LineBits.W))
+    val lineBeats = Reg(Vec(4, UInt(128.W)))
+    val line = lineBeats.asUInt
     val lineDirty = RegInit(false.B)
     val error = RegInit(false.B)
     val discard = RegInit(false.B)
+    val victimBeat = if (compactDataRam) Some(RegInit(0.U(3.W))) else None
+    val installBeat = if (compactDataRam) Some(RegInit(0.U(2.W))) else None
+    val responded = if (compactDataRam) Some(RegInit(false.B)) else None
 
     def offset(address: UInt): UInt = address(l1Offset - 1, 0)
     def requestedMask(request: DLoadRequest): UInt =
@@ -156,8 +169,25 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
     io.install.bits.way := entry.way
     io.install.bits.data := Mux(entry.store, installedLine, line)
     io.install.bits.dirty := entry.store || lineDirty
+    io.install.bits.beat := installBeat.getOrElse(0.U)
+    io.install.bits.last := installBeat.map(_ === 3.U).getOrElse(true.B)
 
-    io.complete.valid := state === respond && !discard
+    io.victimReadValid := compactDataRam.B && state === readVictim && victimBeat.map(_ < 4.U).getOrElse(false.B)
+    io.victimReadRow := Cat(entry.victimLine(p.indexBits - 1, 0), victimBeat.map(_(1, 0)).getOrElse(0.U(2.W)))
+    io.victimReadWay := entry.way
+
+    val earlyComplete = if (compactDataRam) {
+        state === install && !entry.store && !entry.prefetch && !discard && !responded.get
+    } else {
+        false.B
+    }
+    if (compactDataRam) {
+        when(earlyComplete && io.complete.fire) {
+            responded.get := true.B
+        }
+    }
+
+    io.complete.valid := (state === respond && !discard) || earlyComplete
     io.complete.bits.prefetch := entry.prefetch
     io.complete.bits.store := entry.store
     io.complete.bits.lane := entry.lane
@@ -181,11 +211,34 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
             // Prewrite it without putting late miss eligibility on every payload D input.
             entry := 0.U.asTypeOf(new DCacheMissEntry(p))
             InheritFields(entry, io.allocate.bits)
-            line := io.allocate.bits.victimData
+            if (!compactDataRam) {
+                lineBeats := io.allocate.bits.victimData.asTypeOf(Vec(4, UInt(128.W)))
+            }
             when(io.allocate.fire) {
                 lineDirty := false.B
                 error := false.B
                 discard := false.B
+                victimBeat.foreach(_ := 0.U)
+                installBeat.foreach(_ := 0.U)
+                responded.foreach(_ := false.B)
+                val needVictimRead = compactDataRam.B && io.allocate.bits.victimValid &&
+                    io.allocate.bits.victimDirty && !io.allocate.bits.uncache
+                state := Mux(needVictimRead, readVictim, send)
+            }
+        }
+        is(readVictim) {
+            if (compactDataRam) {
+                val vb = victimBeat.get
+                when(vb === 1.U) { lineBeats(0) := io.victimReadData }
+                when(vb === 2.U) { lineBeats(1) := io.victimReadData }
+                when(vb === 3.U) { lineBeats(2) := io.victimReadData }
+                when(vb === 4.U) {
+                    lineBeats(3) := io.victimReadData
+                    state := send
+                }.otherwise {
+                    vb := vb + 1.U
+                }
+            } else {
                 state := send
             }
         }
@@ -196,9 +249,11 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
         }
         is(waitResponse) {
             when(io.memory.rsp.fire) {
-                line := io.memory.rsp.bits.data
+                lineBeats := io.memory.rsp.bits.data.asTypeOf(Vec(4, UInt(128.W)))
                 lineDirty := io.memory.rsp.bits.dirty
                 error := io.memory.rsp.bits.error
+                installBeat.foreach(_ := 0.U)
+                responded.foreach(_ := false.B)
                 when(io.memory.rsp.bits.error || entry.uncache) {
                     state := Mux(discard, idle, respond)
                 }.elsewhen(discard && !io.memory.rsp.bits.dirty) {
@@ -210,7 +265,21 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
         }
         is(install) {
             when(io.install.fire) {
-                state := Mux(discard, idle, respond)
+                if (compactDataRam) {
+                    val ib = installBeat.get
+                    when(ib === 3.U) {
+                        val doneResponded = responded.get || (earlyComplete && io.complete.fire)
+                        state := Mux(
+                            discard || flushed || doneResponded || (entry.prefetch && !io.claim.fire),
+                            idle,
+                            respond,
+                        )
+                    }.otherwise {
+                        ib := ib + 1.U
+                    }
+                } else {
+                    state := Mux(discard, idle, respond)
+                }
             }
         }
         is(respond) {
@@ -224,6 +293,9 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
     // edge must still be drained, while an unsent request can be removed.
     when(flushed) {
         switch(state) {
+            is(readVictim) {
+                state := idle
+            }
             is(send) {
                 when(io.memory.req.fire) {
                     discard := true.B
@@ -246,8 +318,10 @@ class DCacheMissUnit(val p: DCacheParams = DCacheParams()) extends Module {
             }
             is(install) {
                 discard := true.B
-                when(!lineDirty) {
-                    state := idle
+                if (!compactDataRam) {
+                    when(!lineDirty) {
+                        state := idle
+                    }
                 }
             }
             is(respond) {

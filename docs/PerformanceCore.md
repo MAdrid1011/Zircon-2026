@@ -14,7 +14,7 @@ Zircon-2026 在同一套源码中提供系统核心与裸机性能核心。配�
 | 特权与地址翻译 | M/S/U、Sv32、ITLB、DTLB、PTW | 直接物理寻址 |
 | 原子执行 | 支持 | 不例化 |
 | AXI 数据宽度 | 64 bit | 256 bit |
-| ICache / DCache / L2 | 2 / 2 / 8 KiB | 2 / 16 / 32 KiB |
+| ICache / DCache / L2 | 4 / 2 / 8 KiB | 8 / 16 KiB / 无私有 L2（`L2Bypass`） |
 | Cache Line | 64 B | 64 B |
 
 性能核心的运行环境由合法程序、有效地址和正常总线响应组成。流水线保留分支恢复、

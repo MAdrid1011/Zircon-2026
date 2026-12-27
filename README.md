@@ -79,7 +79,7 @@ FP32 数组计算。性能配置支持 Zve32f、VLEN=256 和八个 32 bit lane�
 | 向量宽度 / 元素宽度 | VLEN=256 / ELEN=32，八 lane |
 | 向量架构 / 物理寄存器 | 32 / 64 个 |
 | 向量计算 / 访存队列 | 6 / 4 项 |
-| ICache / DCache / L2 | 2 / 16 / 32 KiB，64 B Line |
+| ICache / DCache / L2 | 8 / 16 KiB / 无私有 L2（`L2Bypass`），64 B Line |
 | 外部 AXI4 | 256 bit，Cache Line 两个 beat |
 | 地址与运行环境 | 32 位直接物理寻址，裸机 C 程序 |
 

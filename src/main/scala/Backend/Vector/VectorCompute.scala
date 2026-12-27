@@ -2,6 +2,18 @@ import chisel3._
 import chisel3.util._
 import ZirconConfig.{BackendParams, EXEOp, MultiplyOp, VectorParams}
 
+/** Single-register immediate permutations share compute collection, masking,
+  * PRF ports and retirement. Larger groups retain the serial implementation. */
+object VectorFastPermute {
+    def eligible(inst: UInt, metadata: VectorInstructionMetadata): Bool = {
+        metadata.control.execution === VectorExecution.Serial.U &&
+            metadata.control.operation === VectorSerialOperation.Permute.U &&
+            metadata.state.vtype(5, 0) === 0x10.U &&
+            metadata.destination.count === 1.U && metadata.groups.sourceCount(0) === 1.U &&
+            inst(14, 12) === 3.U && (inst(31, 26) === 0x0c.U || inst(31, 26) === 0x0f.U)
+    }
+}
+
 class VectorComputeTask(p: BackendParams) extends Bundle {
     val arithmetic = new VectorArithmeticRequest(p.robWidth)
     val address = UInt(6.W)
@@ -160,7 +172,8 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
     incoming.arithmetic.maximum := control.maximum
     incoming.arithmetic.fp := control.floating
     incoming.arithmetic.roundingMode := io.roundingMode
-    incoming.arithmetic.aluOp := control.operation
+    val registerPermute = control.execution === VectorExecution.RegisterPermute.U
+    incoming.arithmetic.aluOp := Mux(registerPermute, EXEOp.OR, control.operation)
     val narrowHigh = control.execution === VectorExecution.Multiply.U &&
         !control.floating && !control.operation(4) && sew =/= 2.U && control.operation =/= MultiplyOp.MUL
     incoming.arithmetic.multiplyOp := Mux(narrowHigh || incoming.arithmetic.integerAccumulate,
@@ -204,6 +217,14 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
         incoming.arithmetic.source(1)(lane) := Mux(shifting,
             operandB & Mux(sew === 0.U, 7.U, Mux(sew === 1.U, 15.U, 31.U)), operandB)
         incoming.arithmetic.source(0)(lane) := Mux(control.reverse, operandB, operandA)
+        when(registerPermute) {
+            // M1/SEW32 only. Preserve the carry so large slide indices select
+            // zero; gather immediates are unsigned, unlike ALU immediates.
+            val index = Mux(inst(31,26) === 0x0c.U, inst(19,15).pad(6),
+                lane.U(6.W) +& inst(19,15))
+            incoming.arithmetic.source(0)(lane) := Mux(index < 8.U, io.read(0).data(index(2,0)), 0.U)
+            incoming.arithmetic.source(1)(lane) := 0.U
+        }
         when(control.reverse) { incoming.arithmetic.source(1)(lane) := operandA }
         val destinationOperand = Mux(control.floating, io.read(2).data(lane),
             extend(io.read(2).data(lane) >> shift, false.B))
@@ -329,6 +350,7 @@ class VectorCompute(val p: BackendParams = BackendParams(), val shareSerialMulti
             assert(io.in.bits.vector.control.execution === VectorExecution.ALU.U ||
                 io.in.bits.vector.control.execution === VectorExecution.Multiply.U ||
                 io.in.bits.vector.control.execution === VectorExecution.FpLogic.U ||
+                io.in.bits.vector.control.execution === VectorExecution.RegisterPermute.U ||
                 io.in.bits.vector.control.execution === VectorExecution.Configuration.U)
         }
         when(arithmetic.io.out.fire) {

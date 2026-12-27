@@ -34,6 +34,7 @@ class DispatcherIO(p: BackendParams, issue: IssueParams) extends Bundle {
 class Dispatcher(
     val p: BackendParams = BackendParams(),
     val issue: IssueParams = IssueParams(),
+    val singleArith: Boolean = false,
 ) extends Module {
     val io = IO(new DispatcherIO(p, issue))
     private val width = issue.dispatchWidth
@@ -46,9 +47,11 @@ class Dispatcher(
     val arith = (0 until width).map(lane => active(lane) && io.dispatchClass(lane).shortArith)
     val loads = (0 until width).map(lane => active(lane) && io.dispatchClass(lane).load)
     val arithTo1 = (0 until width).map { lane =>
-        // A live lane implies all older lanes are live (ordered-prefix input).
-        val olderParity = if (lane == 0) false.B else PopCount(arithClasses.take(lane))(0)
-        olderParity ^ preferArith1
+        if (singleArith) false.B else {
+            // A live lane implies all older lanes are live (ordered-prefix input).
+            val olderParity = if (lane == 0) false.B else PopCount(arithClasses.take(lane))(0)
+            olderParity ^ preferArith1
+        }
     }
     val loadToAddress = (0 until width).map { lane =>
         val olderParity = if (lane == 0) false.B else PopCount(loadClasses.take(lane))(0)

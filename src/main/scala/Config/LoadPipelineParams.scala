@@ -4,7 +4,7 @@ import chisel3.util.log2Ceil
 
 case class LoadPipelineParams(
     numIntPhys: Int = 64,
-    numFpPhys: Int = 40,
+    numFpPhys: Int = 64,
     robWidth: Int = 6,
     sqWidth: Int = 5,
     entries: Int = 4,

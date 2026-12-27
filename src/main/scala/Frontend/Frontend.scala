@@ -27,7 +27,7 @@ class Frontend(
     val io = IO(new FrontendIO(p, c, tlbEnabled, issue.dispatchWidth))
     val npc = Module(new NPC(p))
     val pr = Module(new Predict(p, ramBackend))
-    val ic = Module(new ICache(p, c.copy(tlbEnabled = tlbEnabled)))
+    val ic = Module(new ICache(p, c.copy(tlbEnabled = tlbEnabled), ramBackend = ramBackend))
     val pd = Module(new PreDecoders(p, vectorEnabled))
     val fq = Module(new FetchQueue(p, issue.dispatchWidth))
 
