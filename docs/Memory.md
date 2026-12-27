@@ -1,8 +1,8 @@
 # 存储系统
 
-Zircon-2026 的存储系统包含独立 ICache 与 DCache、ITLB 与 DTLB、共享 Sv32 PTW、偏非包含式
-L2 Cache，以及连接外部 AXI4 主接口的 `L2AXI4Bridge`。L1 与 L2 使用 64 B Cache Line，
-系统配置的物理地址宽度为 34 位。性能配置使用 32 位直接物理地址，不例化 TLB 与 PTW。
+Zircon-2026 的存储系统包含独立 ICache 与 DCache，以及连接外部 AXI4 主接口的 `L2AXI4Bridge`。
+系统配置包含 ITLB、DTLB、共享 Sv32 PTW 与偏非包含式 L2 Cache，物理地址宽度为 34 位；
+性能配置使用 32 位直接物理地址，不例化 TLB、PTW 与私有 L2，经 `L2Bypass` 直连总线桥。L1 与 L2 均使用 64 B Cache Line。
 
 | 配置 | ICache | DCache | L2 | AXI4 数据宽度 |
 | --- | ---: | ---: | ---: | ---: |
@@ -24,7 +24,8 @@ L2 Cache，以及连接外部 AXI4 主接口的 `L2AXI4Bridge`。L1 与 L2 使�
 
 ## L1 Cache
 
-ICache 和 DCache 默认均为 2 路、16 set、64 B line，总容量各 2 KiB。ICache 提供四条指令的
+ICache 和 DCache 均为 2 路组相连、64 B line：`system` 配置为 32 set ICache（4 KiB）与 16 set DCache（2 KiB），
+`performance` 配置为 64 set ICache（8 KiB）与 128 set DCache（16 KiB）。ICache 提供四条指令的
 块读取；DCache 提供两个固定 Load 端口和一个已提交 Store 端口。两者都使用三级命中流水，
 并将 miss 状态保存在独立寄存器中，使状态机只读取末级请求。
 

@@ -1,7 +1,7 @@
 # 处理器顶层
 
 `ZirconCore` 是处理器集成顶层，例化 `Frontend`、`Middleend`、`Backend`、
-`Commit`、`L2Cache` 和 `L2AXI4Bridge`，系统配置还包含 `PageTableWalker`。顶层负责连接模块接口、
+`Commit` 与 `L2AXI4Bridge`；`system` 配置例化 `L2Cache` 和 `PageTableWalker`，`performance` 配置例化 `L2Bypass` 直通外部总线。顶层负责连接模块接口、
 中断输入、地址翻译控制和 AXI 主接口，不在顶层实现指令执行或缓存状态机。
 
 ## 静态配置
