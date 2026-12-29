@@ -13,7 +13,7 @@
         <mxCell id="c4" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFDF5;strokeColor=#36393d;fontFamily=Times New Roman;dashed=1;dashPattern=5 4;" vertex="1" parent="1">
           <mxGeometry x="74" y="54" width="550" height="240" as="geometry" />
         </mxCell>
-        <mxCell id="c5" value="&lt;b&gt;L1 ICache (2 KiB), 2-Way + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c5" value="&lt;b&gt;L1 ICache (4 KiB), 2-Way + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="82" y="58" width="534" height="22" as="geometry" />
         </mxCell>
         <mxCell id="c6" value="S1" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=9;fillColor=#e1d5e7;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">

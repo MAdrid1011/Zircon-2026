@@ -765,7 +765,7 @@
         <mxCell id="c174" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="870" y="330" width="34" height="336" as="geometry" />
         </mxCell>
-        <mxCell id="c175" value="Physical Register File (Int 64 / FP 40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=12;align=center;verticalAlign=middle;fontColor=#000000;rotation=-90;" vertex="1" parent="1">
+        <mxCell id="c175" value="Physical Register File (Int 64 / FP 64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=12;align=center;verticalAlign=middle;fontColor=#000000;rotation=-90;" vertex="1" parent="1">
           <mxGeometry x="736" y="484" width="302" height="26" as="geometry" />
         </mxCell>
         <mxCell id="c176" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#000000;strokeWidth=1.0;endArrow=block;endFill=1;endSize=5;startArrow=none;startFill=0;startSize=5;" edge="1" parent="1">

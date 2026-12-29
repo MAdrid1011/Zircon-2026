@@ -175,7 +175,7 @@
         <mxCell id="c48" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#99CCFF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="176" y="403.75" width="80" height="9.25" as="geometry" />
         </mxCell>
-        <mxCell id="c49" value="FP SRAT (32→40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=10;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c49" value="FP SRAT (32→64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=10;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="154" y="342" width="129" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c50" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#CCE5FF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -202,7 +202,7 @@
         <mxCell id="c57" value="" style="triangle;whiteSpace=wrap;html=1;direction=north;fontFamily=Times New Roman;fillColor=#99CCFF;strokeColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="341.5" y="410" width="12" height="12" as="geometry" />
         </mxCell>
-        <mxCell id="c58" value="FP FreeList (8)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c58" value="FP FreeList (32)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="278" y="342" width="100" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c59" value="FP RAW / WAW&lt;br/&gt;&amp;amp; Preview Mux" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=10;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -285,7 +285,7 @@
         <mxCell id="c78" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#99CCFF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="844" y="170.75" width="78" height="8.25" as="geometry" />
         </mxCell>
-        <mxCell id="c79" value="FP Ready (40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c79" value="FP Ready (64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="822" y="112" width="122" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c80" value="Delay&lt;br/&gt;Alloc" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=9;fillColor=#e1d5e7;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
