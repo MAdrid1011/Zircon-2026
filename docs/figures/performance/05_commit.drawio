@@ -13,7 +13,7 @@
         <mxCell id="c4" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFDF5;strokeColor=#36393d;fontFamily=Times New Roman;dashed=1;dashPattern=5 4;" vertex="1" parent="1">
           <mxGeometry x="40" y="56" width="1240" height="218" as="geometry" />
         </mxCell>
-        <mxCell id="c5" value="&lt;b&gt;ROB, SideTable &amp;amp; Recovery Broadcast&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=right;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c5" value="&lt;b&gt;ROB, VecCommitQ &amp;amp; Recovery Broadcast&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=right;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="48" y="60" width="1224" height="22" as="geometry" />
         </mxCell>
         <mxCell id="c6" value="&lt;b&gt;Middleend&lt;/b&gt;&lt;br/&gt;3-Wide Enq" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=10;fillColor=#CCE5FF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -85,7 +85,7 @@
         <mxCell id="c27" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#99CCFF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="252" y="243.0" width="278" height="10.0" as="geometry" />
         </mxCell>
-        <mxCell id="c28" value="CommitSideTable (64×SRAM)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c28" value="VectorCommitQueue (16×Reg FIFO)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="230" y="192" width="322" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c29" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#000000;strokeWidth=1.0;endArrow=block;endFill=1;endSize=5;startArrow=block;startFill=1;startSize=5;" edge="1" parent="1">
@@ -252,7 +252,7 @@
         <mxCell id="c63" value="FTQ (16)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=10;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="44" y="326" width="120" height="18" as="geometry" />
         </mxCell>
-        <mxCell id="c64" value="&lt;b&gt;Branch Merge&lt;/b&gt;&lt;br/&gt;Arith0 / Arith1" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=10;fillColor=#F8CECC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="c64" value="&lt;b&gt;Branch Resolve&lt;/b&gt;&lt;br/&gt;Arith0" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=10;fillColor=#F8CECC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="176" y="344" width="206" height="68" as="geometry" />
         </mxCell>
         <mxCell id="c65" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#000000;strokeWidth=1.0;endArrow=block;endFill=1;endSize=5;startArrow=none;startFill=0;startSize=5;" edge="1" parent="1">

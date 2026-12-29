@@ -1,5 +1,5 @@
-<mxfile host="Electron" version="27.0.5">
-  <diagram name="System Overview" id="zircon-page-1">
+<mxfile host="app.diagrams.net" type="device">
+  <diagram name="System Overview" id="sys-overview">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1240" pageHeight="725" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -765,7 +765,7 @@
         <mxCell id="c174" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="870" y="330" width="34" height="336" as="geometry" />
         </mxCell>
-        <mxCell id="c175" value="Physical Register File (Int 64 / FP 40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=12;align=center;verticalAlign=middle;fontColor=#000000;rotation=-90;" vertex="1" parent="1">
+        <mxCell id="c175" value="Physical Register File (Int 64 / FP 64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=12;align=center;verticalAlign=middle;fontColor=#000000;rotation=-90;" vertex="1" parent="1">
           <mxGeometry x="736" y="484" width="302" height="26" as="geometry" />
         </mxCell>
         <mxCell id="c176" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#000000;strokeWidth=1.0;endArrow=block;endFill=1;endSize=5;startArrow=none;startFill=0;startSize=5;" edge="1" parent="1">
@@ -1215,7 +1215,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="System Frontend" id="zircon-page-2">
+  <diagram name="System Frontend" id="sys-frontend">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1340" pageHeight="720" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -1250,7 +1250,7 @@
         <mxCell id="c11" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#36393d;fontFamily=Times New Roman;dashed=1;dashPattern=5 4;" vertex="1" parent="1">
           <mxGeometry x="236" y="396" width="386" height="256" as="geometry" />
         </mxCell>
-        <mxCell id="c12" value="&lt;b&gt;ICache (2 KiB) + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c12" value="&lt;b&gt;ICache (4 KiB) + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="244" y="400" width="370" height="22" as="geometry" />
         </mxCell>
         <mxCell id="c13" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFDF5;strokeColor=#36393d;fontFamily=Times New Roman;dashed=1;dashPattern=5 4;" vertex="1" parent="1">
@@ -1863,7 +1863,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="System Middleend" id="zircon-page-3">
+  <diagram name="System Middleend" id="sys-middleend">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1320" pageHeight="560" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -2039,7 +2039,7 @@
         <mxCell id="c48" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#99CCFF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="176" y="403.75" width="80" height="9.25" as="geometry" />
         </mxCell>
-        <mxCell id="c49" value="FP SRAT (32→40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=10;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c49" value="FP SRAT (32→64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=10;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="154" y="342" width="129" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c50" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#CCE5FF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -2066,7 +2066,7 @@
         <mxCell id="c57" value="" style="triangle;whiteSpace=wrap;html=1;direction=north;fontFamily=Times New Roman;fillColor=#99CCFF;strokeColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="341.5" y="410" width="12" height="12" as="geometry" />
         </mxCell>
-        <mxCell id="c58" value="FP FreeList (8)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c58" value="FP FreeList (32)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="278" y="342" width="100" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c59" value="FP RAW / WAW&lt;br/&gt;&amp;amp; Preview Mux" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=10;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -2149,7 +2149,7 @@
         <mxCell id="c78" value="" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=12;fillColor=#99CCFF;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="844" y="170.75" width="78" height="8.25" as="geometry" />
         </mxCell>
-        <mxCell id="c79" value="FP Ready (40)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c79" value="FP Ready (64)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=9;align=center;verticalAlign=bottom;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="822" y="112" width="122" height="18" as="geometry" />
         </mxCell>
         <mxCell id="c80" value="Delay&lt;br/&gt;Alloc" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=9;fillColor=#e1d5e7;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
@@ -2351,7 +2351,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="System Backend" id="zircon-page-4">
+  <diagram name="System Backend" id="sys-backend">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="625" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -2689,7 +2689,7 @@
         <mxCell id="c95" value="&lt;b&gt;Int PRF&lt;/b&gt;&lt;br/&gt;64 × 32b&lt;br/&gt;9R5W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="382" y="82" width="104" height="270" as="geometry" />
         </mxCell>
-        <mxCell id="c96" value="&lt;b&gt;FP PRF&lt;/b&gt;&lt;br/&gt;40 × 32b&lt;br/&gt;4R3W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="c96" value="&lt;b&gt;FP PRF&lt;/b&gt;&lt;br/&gt;64 × 32b&lt;br/&gt;4R3W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="382" y="372" width="104" height="188" as="geometry" />
         </mxCell>
         <mxCell id="c97" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#3399FF;strokeWidth=1.0;endArrow=none;endFill=0;endSize=5;startArrow=none;startFill=0;startSize=5;" edge="1" parent="1">
@@ -3160,7 +3160,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="System Commit" id="zircon-page-5">
+  <diagram name="System Commit" id="sys-commit">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1320" pageHeight="660" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -3633,7 +3633,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="System Memory &amp; Cache" id="zircon-page-6">
+  <diagram name="System Memory &amp; Cache" id="sys-memory">
     <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1380" pageHeight="750" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -3647,7 +3647,7 @@
         <mxCell id="c4" value="" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFDF5;strokeColor=#36393d;fontFamily=Times New Roman;dashed=1;dashPattern=5 4;" vertex="1" parent="1">
           <mxGeometry x="74" y="54" width="550" height="240" as="geometry" />
         </mxCell>
-        <mxCell id="c5" value="&lt;b&gt;L1 ICache (2 KiB), 2-Way + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="c5" value="&lt;b&gt;L1 ICache (4 KiB), 2-Way + ITLB&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;fontFamily=Times New Roman;fontSize=11;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="82" y="58" width="534" height="22" as="geometry" />
         </mxCell>
         <mxCell id="c6" value="S1" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=9;fillColor=#e1d5e7;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">

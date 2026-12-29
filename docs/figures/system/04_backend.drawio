@@ -337,7 +337,7 @@
         <mxCell id="c95" value="&lt;b&gt;Int PRF&lt;/b&gt;&lt;br/&gt;64 × 32b&lt;br/&gt;9R5W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="382" y="82" width="104" height="270" as="geometry" />
         </mxCell>
-        <mxCell id="c96" value="&lt;b&gt;FP PRF&lt;/b&gt;&lt;br/&gt;40 × 32b&lt;br/&gt;4R3W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="c96" value="&lt;b&gt;FP PRF&lt;/b&gt;&lt;br/&gt;64 × 32b&lt;br/&gt;4R3W" style="rounded=0;whiteSpace=wrap;html=1;fontFamily=Times New Roman;fontSize=11;fillColor=#FFE6CC;strokeColor=#000000;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="382" y="372" width="104" height="188" as="geometry" />
         </mxCell>
         <mxCell id="c97" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;strokeColor=#3399FF;strokeWidth=1.0;endArrow=none;endFill=0;endSize=5;startArrow=none;startFill=0;startSize=5;" edge="1" parent="1">
